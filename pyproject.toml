@@ -1,0 +1,45 @@
+# pyproject.toml
+[project]
+name = "bussola"
+version = "0.1.0"
+description = "Assistente documentale RAG interno di Meridiana Componenti (progetto formativo)"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "langchain>=1.0,<2",
+    "langchain-core>=1.0,<2",
+    "langchain-community",
+    "langchain-text-splitters",
+    "langchain-postgres",
+    "langchain-ollama",
+    "langchain-anthropic",
+    "fastapi",
+    "uvicorn[standard]",
+    "psycopg[binary]",
+    "pydantic-settings",
+    "pypdf",
+    "docx2txt",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+azure = ["langchain-openai", "azure-identity"]
+aws = ["langchain-aws", "boto3"]
+agent = ["langchain-mcp-adapters"]   # fase 4: agente che consuma tool MCP
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio", "httpx", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bussola"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
