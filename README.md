@@ -17,14 +17,16 @@ A regime sarà raggiungibile in tre modi:
 | Fase | Obiettivo | Stato |
 |---|---|---|
 | **0 — Ambiente** | Strumenti installati, PostgreSQL + pgvector e Ollama attivi in Docker Compose | ✅ Completata |
-| **1 — Dati** | Schema DB e ingestione idempotente dei documenti | ⏳ In corso |
-| **2 — RAG + API** | `/search` e `/ask` con citazioni e permessi | — |
+| **1 — Dati** | Schema DB e ingestione idempotente dei documenti | ✅ Completata |
+| **2 — RAG + API** | `/search` e `/ask` con citazioni e permessi | ⏳ Prossima |
 | **3 — Langflow** | Prototipo visuale e confronto dei parametri | — |
 | **4 — MCP** | Server MCP + uso da Claude e da un agente LangChain | — |
 | **5 — Qualità** | Valutazione (golden set), osservabilità, hardening | — |
 | **6 — Cloud** | Deploy di staging su Azure **oppure** AWS | — |
 
 **Risultato della Fase 0:** ambiente di sviluppo riproducibile con PostgreSQL 17 + pgvector e Ollama (`bge-m3`, 1024 dimensioni) in Docker Compose, con healthcheck, porte esposte solo su localhost, segreti fuori dal repository e dipendenze Python bloccate con `uv.lock`.
+
+**Risultato della Fase 1:** pipeline di ingestione idempotente. 20 documenti sintetici (PDF, DOCX, Markdown) vengono divisi in chunk, trasformati in embedding locali (`bge-m3`, 1024 dimensioni) e salvati in PostgreSQL + pgvector. I permessi (reparto e riservatezza) derivano dalla posizione del file e sono salvati come colonne filtrabili. Il checksum SHA-256 e gli ID deterministici evitano i duplicati, e una revisione aggiornata di una procedura sostituisce quella vecchia senza lasciare testo superato nell'indice.
 
 ---
 
@@ -55,7 +57,7 @@ flowchart LR
 |---|---|---|---|
 | `postgres` | **5433** → 5432 | Dati applicativi + vettori (pgvector) + database di Langflow | Fase 0 ✅ |
 | `ollama` | 11434 | Modello di embedding locale (`bge-m3`, 1024 dimensioni) e LLM locale opzionale | Fase 0 ✅ |
-| `ingest` | — | Job una tantum: carica, divide e indicizza i documenti | Fase 1 |
+| `ingest` | — | Job una tantum: carica, divide e indicizza i documenti | Fase 1 ✅ |
 | `rag-api` | 8080 | Retrieval, generazione della risposta con citazioni, filtri di permesso | Fase 2 |
 | `langflow` | 7860 | Prototipazione visuale dei flussi | Fase 3 |
 | `mcp-server` | 8000 | Espone Bussola come tool/resource/prompt MCP (Streamable HTTP, `/mcp`) | Fase 4 |
@@ -64,7 +66,7 @@ flowchart LR
 
 ---
 
-## Avvio rapido (stato attuale: Fase 0)
+## Avvio rapido (stato attuale: Fase 1)
 
 Prerequisiti: Docker Desktop (backend WSL2) o Docker Engine con Compose v2, Git, [uv](https://docs.astral.sh/uv/), Python 3.12. Su Windows i comandi vanno lanciati in **Git Bash**.
 
@@ -96,7 +98,33 @@ curl -s http://localhost:11434/api/embed -d '{"model":"bge-m3","input":"prova"}'
   | uv run python -c "import sys, json; print(len(json.load(sys.stdin)['embeddings'][0]))"
 ```
 
-I comandi per API, ingestione, Langflow e server MCP verranno aggiunti man mano che le fasi saranno completate.
+### Ingestione dei documenti
+
+I documenti stanno in `data/raw/<reparto>/<riservatezza>/`: la posizione del file decide chi potrà vederlo.
+
+- `reparto`: `qualita`, `produzione`, `hr`, `it`, `sicurezza`, `tutti`
+- `riservatezza`: `pubblico` < `interno` < `riservato`
+
+```bash
+docker compose --profile tools build ingest     # solo la prima volta o dopo modifiche al codice
+docker compose run --rm ingest                   # indicizza data/raw (rilanciabile: niente duplicati)
+docker compose exec -T postgres psql -U bussola -d bussola < infra/postgres/indexes.sql   # dopo la prima ingestione
+```
+
+Verifica:
+
+```bash
+# documenti indicizzati (atteso: 20)
+docker compose exec -T postgres psql -U bussola -d bussola -c "SELECT count(*) FROM documents;"
+# chunk per reparto e livello di riservatezza (0 pubblico, 1 interno, 2 riservato)
+docker compose exec -T postgres psql -U bussola -d bussola -c "SELECT department, confidentiality_level, count(*) FROM rag_chunks GROUP BY 1, 2 ORDER BY 1, 2;"
+# test unitari (senza database)
+uv run pytest -q
+```
+
+Rilanciando `docker compose run --rm ingest` senza modifiche il riepilogo deve indicare `invariati=20`.
+
+I comandi per API, Langflow e server MCP verranno aggiunti man mano che le fasi saranno completate.
 
 ---
 
@@ -107,6 +135,10 @@ I comandi per API, ingestione, Langflow e server MCP verranno aggiunti man mano 
 - **Database separato per Langflow** con un utente dedicato: se Langflow venisse compromesso, non potrebbe leggere i dati di Bussola.
 - **Fine riga LF imposta nel repository** (`.gitattributes`): gli script `.sh` montati nei container Linux non funzionano con la fine riga di Windows (CRLF).
 - **Segreti solo nel `.env`**, escluso da Git; nel repository c'è solo `.env.example`.
+- **Permessi decisi dalla posizione del file** e salvati come colonne vere (`department`, `confidentiality_level`), non dentro un JSON: in Fase 2 il filtro di permesso sarà una normale clausola `WHERE` nella stessa query della ricerca vettoriale.
+- **Ingestione idempotente:** checksum SHA-256 per file (invariato → saltato, cambiato → reindicizzato) e ID dei chunk deterministici (`uuid5`). Il file nuovo viene letto prima di cancellare i vecchi chunk: se è illeggibile, l'indice resta alla revisione precedente.
+- **Ingestione eseguita in Docker:** `langchain-postgres` usa psycopg in modalità async, che su Windows non funziona con l'event loop predefinito; nel container Linux il problema non esiste. Il job `ingest` usa la stessa immagine che userà `rag-api` e monta `data/` in sola lettura, così l'immagine non contiene mai documenti.
+- **Documenti di test inclusi apposta:** due documenti riservati (per i test sui permessi), una procedura con due revisioni (`data/revisioni/`, per l'aggiornamento incrementale) e una FAQ che contiene un tentativo di prompt injection (per verificare che Bussola tratti i documenti come dati, non come istruzioni).
 - **Embedding locale (`bge-m3`)** in sviluppo: gratuito, buono sull'italiano, 1024 dimensioni (le stesse di Titan Text Embeddings V2 su Bedrock). Cambiare modello di embedding richiede sempre di reindicizzare.
 
 ---
@@ -118,10 +150,12 @@ bussola-rag/
 ├── README.md
 ├── .env.example
 ├── docker-compose.yml
-├── Dockerfile                    # immagine di rag-api e ingest (fase 1)
+├── Dockerfile                    # immagine del job ingest (fase 1) e di rag-api (fase 2)
 ├── pyproject.toml / uv.lock
 ├── infra/postgres/init/          # script eseguiti al primo avvio di Postgres
+├── infra/postgres/indexes.sql    # indici HNSW e sui metadati (dopo la prima ingestione)
 ├── data/raw/<reparto>/<riservatezza>/   # documenti sorgente sintetici
+├── data/revisioni/               # revisioni successive, per provare l'aggiornamento
 ├── src/bussola/
 │   ├── config.py                 # impostazioni da variabili d'ambiente
 │   ├── providers.py              # factory di LLM ed embedding (locale / cloud)
