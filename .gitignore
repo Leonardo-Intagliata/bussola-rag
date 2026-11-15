@@ -4,6 +4,5 @@ __pycache__/
 *.pyc
 .ruff_cache/
 .pytest_cache/
-data/raw/**/*.pdf
-data/raw/**/*.docx
-!data/raw/**/esempio_*
+# I documenti in data/ sono sintetici e vengono versionati.
+# Con documenti aziendali reali: escludere data/raw/ e non pubblicarli mai.

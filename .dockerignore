@@ -1,0 +1,13 @@
+# .dockerignore
+.env
+.venv
+.git
+.vscode
+__pycache__
+.pytest_cache
+.ruff_cache
+data
+flows
+eval
+mcp_server
+tests

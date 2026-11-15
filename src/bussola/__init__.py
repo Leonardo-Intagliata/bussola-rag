@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from bussola!")
+"""Bussola: assistente documentale RAG di Meridiana Componenti (progetto formativo)."""

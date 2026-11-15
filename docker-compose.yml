@@ -1,4 +1,4 @@
-
+# docker-compose.yml
 name: bussola
 
 services:
@@ -34,6 +34,24 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  # Job di ingestione (Fase 1): non parte con "up", solo con "docker compose run --rm ingest"
+  ingest:
+    build: .
+    profiles: ["tools"]
+    env_file: .env
+    environment:
+      # sovrascrivono i valori "da host" del .env con i nomi della rete Compose
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      OLLAMA_BASE_URL: http://ollama:11434
+    volumes:
+      - ./data:/app/data:ro
+    command: ["python", "-m", "bussola.ingest", "--path", "/app/data/raw"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
 
 volumes:
   pgdata:

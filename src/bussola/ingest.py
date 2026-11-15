@@ -1,0 +1,170 @@
+# src/bussola/ingest.py
+"""Ingestione documenti: python -m bussola.ingest --path data/raw
+
+Regole:
+- la posizione del file decide i permessi: <reparto>/<riservatezza>/<file>;
+- idempotente: checksum SHA-256 per file; file invariato -> saltato, file cambiato -> i vecchi
+  chunk vengono cancellati e il documento reindicizzato. Rilanciare non crea duplicati;
+- ID dei chunk deterministici (uuid5 a partire dal doc_id), utili per debug e citazioni.
+"""
+
+import argparse
+import hashlib
+import logging
+import uuid
+from collections import Counter
+from pathlib import Path
+
+import psycopg
+from langchain_community.document_loaders import Docx2txtLoader, PyPDFLoader, TextLoader
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+from bussola.config import CLEARANCE_LEVELS, Settings, get_settings
+from bussola.vectorstore import get_store
+
+log = logging.getLogger("bussola.ingest")
+
+LOADERS = {".pdf": PyPDFLoader, ".docx": Docx2txtLoader, ".md": TextLoader, ".txt": TextLoader}
+DEPARTMENTS = {"qualita", "produzione", "hr", "it", "sicurezza", "tutti"}
+
+splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def parse_permissions(rel: Path) -> tuple[str, str]:
+    """qualita/interno/PQ-08.pdf -> ('qualita', 'interno')"""
+    if len(rel.parts) < 3:
+        raise ValueError(f"Percorso non valido (serve <reparto>/<riservatezza>/file): {rel}")
+    department, confidentiality = rel.parts[0], rel.parts[1]
+    if department not in DEPARTMENTS or confidentiality not in CLEARANCE_LEVELS:
+        raise ValueError(f"Reparto o riservatezza sconosciuti: {rel}")
+    return department, confidentiality
+
+
+def load_and_split(
+    path: Path, rel: Path, doc_id: str, department: str, conf: str
+) -> list[Document]:
+    loader_cls = LOADERS[path.suffix.lower()]
+    if loader_cls is TextLoader:
+        loader = TextLoader(str(path), encoding="utf-8")
+    else:
+        loader = loader_cls(str(path))
+    pages = loader.load()
+    chunks = splitter.split_documents(pages)
+    title = path.stem.replace("_", " ")
+    for i, chunk in enumerate(chunks):
+        raw_page = chunk.metadata.get("page")  # PyPDF numera da 0; DOCX e MD non hanno pagine
+        chunk.id = str(uuid.uuid5(uuid.UUID(doc_id), str(i)))
+        chunk.metadata = {
+            "doc_id": doc_id,
+            "source": rel.as_posix(),
+            "title": title,
+            "page": raw_page + 1 if isinstance(raw_page, int) else None,
+            "department": department,
+            "confidentiality_level": CLEARANCE_LEVELS.index(conf),
+        }
+    return chunks
+
+
+def ingest(root: Path, settings: Settings) -> Counter[str]:
+    if not root.is_dir():
+        raise SystemExit(f"Cartella non trovata: {root}")
+
+    store = get_store(settings)
+    files = sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in LOADERS)
+    log.info("Trovati %d file in %s", len(files), root)
+    stats: Counter[str] = Counter()
+
+    with psycopg.connect(settings.psycopg_dsn) as conn:
+        for path in files:
+            rel = path.relative_to(root)
+            try:
+                department, conf = parse_permissions(rel)
+            except ValueError as exc:
+                log.warning("Salto %s: %s", rel, exc)
+                stats["saltati"] += 1
+                continue
+
+            checksum = sha256(path)
+            row = conn.execute(
+                "SELECT doc_id, checksum FROM documents WHERE source_path = %s", (rel.as_posix(),)
+            ).fetchone()
+            if row and row[1] == checksum:
+                log.info("Invariato: %s", rel)
+                stats["invariati"] += 1
+                continue
+
+            doc_id = str(row[0]) if row else str(uuid.uuid4())
+            try:
+                chunks = load_and_split(path, rel, doc_id, department, conf)
+            except Exception:
+                log.exception("Errore leggendo %s: lo salto", rel)
+                stats["errori"] += 1
+                continue
+            if not chunks:
+                log.warning("Nessun testo estratto da %s (PDF scansionato?)", rel)
+                stats["saltati"] += 1
+                continue
+
+            if row:
+                # Nome di tabella dalla configurazione, mai dall'utente: f-string accettabile.
+                conn.execute(f"DELETE FROM {settings.vector_table} WHERE doc_id = %s", (doc_id,))
+                conn.commit()
+                log.info("Aggiornato, reindicizzo: %s", rel)
+
+            store.add_documents(chunks, ids=[c.id for c in chunks])
+
+            conn.execute(
+                """
+                INSERT INTO documents (doc_id, source_path, title, department, confidentiality,
+                                       checksum, chunk_count)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (source_path) DO UPDATE
+                SET checksum = EXCLUDED.checksum, chunk_count = EXCLUDED.chunk_count,
+                    title = EXCLUDED.title, department = EXCLUDED.department,
+                    confidentiality = EXCLUDED.confidentiality, ingested_at = now()
+                """,
+                (
+                    doc_id,
+                    rel.as_posix(),
+                    chunks[0].metadata["title"],
+                    department,
+                    conf,
+                    checksum,
+                    len(chunks),
+                ),
+            )
+            conn.commit()
+            stats["aggiornati" if row else "nuovi"] += 1
+            log.info("Indicizzato %s: %d chunk", rel, len(chunks))
+
+    log.info(
+        "Riepilogo: nuovi=%d aggiornati=%d invariati=%d saltati=%d errori=%d",
+        stats["nuovi"],
+        stats["aggiornati"],
+        stats["invariati"],
+        stats["saltati"],
+        stats["errori"],
+    )
+    return stats
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Ingestione documenti Bussola")
+    parser.add_argument("--path", type=Path, default=Path("data/raw"))
+    args = parser.parse_args()
+    settings = get_settings()
+    logging.basicConfig(
+        level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s"
+    )
+    # Le librerie HTTP loggano ogni chiamata a Ollama: le teniamo silenziose.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    ingest(args.path, settings)
+
+
+if __name__ == "__main__":
+    main()
