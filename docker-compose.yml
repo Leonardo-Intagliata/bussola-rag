@@ -1,4 +1,4 @@
-# docker-compose.yml
+# docker-compose.yml  (stato Fase 2: postgres, ollama, rag-api, ingest)
 name: bussola
 
 services:
@@ -35,13 +35,32 @@ services:
       timeout: 5s
       retries: 10
 
-  # Job di ingestione (Fase 1): non parte con "up", solo con "docker compose run --rm ingest"
-  ingest:
+  rag-api:
     build: .
-    profiles: ["tools"]
+    restart: unless-stopped
     env_file: .env
     environment:
       # sovrascrivono i valori "da host" del .env con i nomi della rete Compose
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      OLLAMA_BASE_URL: http://ollama:11434
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  ingest:
+    build: .
+    profiles: ["tools"]           # non parte con "up", solo con "run"
+    env_file: .env
+    environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       OLLAMA_BASE_URL: http://ollama:11434
     volumes:
