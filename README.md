@@ -18,8 +18,8 @@ A regime sarà raggiungibile in tre modi:
 |---|---|---|
 | **0 — Ambiente** | Strumenti installati, PostgreSQL + pgvector e Ollama attivi in Docker Compose | ✅ Completata |
 | **1 — Dati** | Schema DB e ingestione idempotente dei documenti | ✅ Completata |
-| **2 — RAG + API** | `/search` e `/ask` con citazioni e permessi | ⏳ Prossima |
-| **3 — Langflow** | Prototipo visuale e confronto dei parametri | — |
+| **2 — RAG + API** | `/search` e `/ask` con citazioni e permessi | ✅ Completata |
+| **3 — Langflow** | Prototipo visuale e confronto dei parametri | ⏳ Prossima |
 | **4 — MCP** | Server MCP + uso da Claude e da un agente LangChain | — |
 | **5 — Qualità** | Valutazione (golden set), osservabilità, hardening | — |
 | **6 — Cloud** | Deploy di staging su Azure **oppure** AWS | — |
@@ -27,6 +27,8 @@ A regime sarà raggiungibile in tre modi:
 **Risultato della Fase 0:** ambiente di sviluppo riproducibile con PostgreSQL 17 + pgvector e Ollama (`bge-m3`, 1024 dimensioni) in Docker Compose, con healthcheck, porte esposte solo su localhost, segreti fuori dal repository e dipendenze Python bloccate con `uv.lock`.
 
 **Risultato della Fase 1:** pipeline di ingestione idempotente. 20 documenti sintetici (PDF, DOCX, Markdown) vengono divisi in chunk, trasformati in embedding locali (`bge-m3`, 1024 dimensioni) e salvati in PostgreSQL + pgvector. I permessi (reparto e riservatezza) derivano dalla posizione del file e sono salvati come colonne filtrabili. Il checksum SHA-256 e gli ID deterministici evitano i duplicati, e una revisione aggiornata di una procedura sostituisce quella vecchia senza lasciare testo superato nell'indice.
+
+**Risultato della Fase 2:** API REST (FastAPI) con `/search`, `/ask` e `/documents`. Il filtro dei permessi (reparto e livello di riservatezza) è applicato *dentro* la query vettoriale di pgvector, quindi i chunk non autorizzati non lasciano mai il database. Le risposte citano le fonti con `[n]` (titolo, percorso e pagina); se non ci sono documenti pertinenti l'LLM non viene chiamato. L'audit su `query_log` registra l'utente pseudonimizzato (hash SHA-256), il canale, le fonti e la latenza. L'LLM si sceglie da configurazione: in sviluppo `qwen3:8b` locale con Ollama, a costo zero. **40 test automatici** (13 unit test e 27 di integrazione contro l'API in Docker) verificano che le domande note trovino la fonte giusta e che, su 4 profili utente × 5 domande, nessuno veda fonti fuori dal proprio perimetro; un test di controllo dimostra che il documento riservato esiste ed è visibile solo a chi ne ha diritto.
 
 ---
 
@@ -58,7 +60,7 @@ flowchart LR
 | `postgres` | **5433** → 5432 | Dati applicativi + vettori (pgvector) + database di Langflow | Fase 0 ✅ |
 | `ollama` | 11434 | Modello di embedding locale (`bge-m3`, 1024 dimensioni) e LLM locale opzionale | Fase 0 ✅ |
 | `ingest` | — | Job una tantum: carica, divide e indicizza i documenti | Fase 1 ✅ |
-| `rag-api` | 8080 | Retrieval, generazione della risposta con citazioni, filtri di permesso | Fase 2 |
+| `rag-api` | 8080 | Retrieval, generazione della risposta con citazioni, filtri di permesso | Fase 2 ✅ |
 | `langflow` | 7860 | Prototipazione visuale dei flussi | Fase 3 |
 | `mcp-server` | 8000 | Espone Bussola come tool/resource/prompt MCP (Streamable HTTP, `/mcp`) | Fase 4 |
 
@@ -66,7 +68,7 @@ flowchart LR
 
 ---
 
-## Avvio rapido (stato attuale: Fase 1)
+## Avvio rapido (stato attuale: Fase 2)
 
 Prerequisiti: Docker Desktop (backend WSL2) o Docker Engine con Compose v2, Git, [uv](https://docs.astral.sh/uv/), Python 3.12. Su Windows i comandi vanno lanciati in **Git Bash**.
 
@@ -118,13 +120,43 @@ Verifica:
 docker compose exec -T postgres psql -U bussola -d bussola -c "SELECT count(*) FROM documents;"
 # chunk per reparto e livello di riservatezza (0 pubblico, 1 interno, 2 riservato)
 docker compose exec -T postgres psql -U bussola -d bussola -c "SELECT department, confidentiality_level, count(*) FROM rag_chunks GROUP BY 1, 2 ORDER BY 1, 2;"
-# test unitari (senza database)
-uv run pytest -q
+# test unitari (senza Docker)
+uv run pytest -q -m "not integration"
 ```
 
 Rilanciando `docker compose run --rm ingest` senza modifiche il riepilogo deve indicare `invariati=20`.
 
-I comandi per API, Langflow e server MCP verranno aggiunti man mano che le fasi saranno completate.
+### API (Fase 2)
+
+Nel `.env` si sceglie l'LLM: `LLM_PROVIDER=ollama` e `LLM_MODEL=qwen3:8b` (locale, gratuito) oppure `LLM_PROVIDER=anthropic`, `LLM_MODEL=claude-sonnet-5-5` e `ANTHROPIC_API_KEY` (a pagamento, più veloce e preciso).
+
+```bash
+docker compose exec ollama ollama pull qwen3:8b   # solo con LLM_PROVIDER=ollama
+docker compose up -d --build rag-api
+docker compose ps                                 # rag-api deve risultare "healthy"
+curl -s http://localhost:8080/health              # {"status":"ok"}
+```
+
+Documentazione interattiva degli endpoint: http://localhost:8080/docs
+
+Esempio di domanda (in sviluppo l'identità dell'utente arriva dagli header `X-User-*`):
+
+```bash
+set -a; source .env; set +a
+curl -s -X POST http://localhost:8080/ask \
+  -H "Content-Type: application/json" -H "X-API-Key: $RAG_API_KEY" \
+  -H "X-User-Id: mario.rossi" -H "X-User-Departments: qualita" -H "X-User-Clearance: interno" \
+  -d '{"question": "Come si gestisce una non conformita su un lotto in uscita?"}' \
+  | PYTHONUTF8=1 python -m json.tool --no-ensure-ascii
+```
+
+Test completi (gli integration test vengono saltati se `rag-api` non è attivo):
+
+```bash
+uv run pytest -q          # atteso: 40 passed
+```
+
+I comandi per Langflow e per il server MCP verranno aggiunti man mano che le fasi saranno completate.
 
 ---
 
@@ -135,10 +167,15 @@ I comandi per API, Langflow e server MCP verranno aggiunti man mano che le fasi 
 - **Database separato per Langflow** con un utente dedicato: se Langflow venisse compromesso, non potrebbe leggere i dati di Bussola.
 - **Fine riga LF imposta nel repository** (`.gitattributes`): gli script `.sh` montati nei container Linux non funzionano con la fine riga di Windows (CRLF).
 - **Segreti solo nel `.env`**, escluso da Git; nel repository c'è solo `.env.example`.
-- **Permessi decisi dalla posizione del file** e salvati come colonne vere (`department`, `confidentiality_level`), non dentro un JSON: in Fase 2 il filtro di permesso sarà una normale clausola `WHERE` nella stessa query della ricerca vettoriale.
+- **Permessi decisi dalla posizione del file** e salvati come colonne vere (`department`, `confidentiality_level`), non dentro un JSON: così il filtro di permesso è una normale clausola `WHERE` nella stessa query della ricerca vettoriale.
 - **Ingestione idempotente:** checksum SHA-256 per file (invariato → saltato, cambiato → reindicizzato) e ID dei chunk deterministici (`uuid5`). Il file nuovo viene letto prima di cancellare i vecchi chunk: se è illeggibile, l'indice resta alla revisione precedente.
 - **Ingestione eseguita in Docker:** `langchain-postgres` usa psycopg in modalità async, che su Windows non funziona con l'event loop predefinito; nel container Linux il problema non esiste. Il job `ingest` usa la stessa immagine che userà `rag-api` e monta `data/` in sola lettura, così l'immagine non contiene mai documenti.
 - **Documenti di test inclusi apposta:** due documenti riservati (per i test sui permessi), una procedura con due revisioni (`data/revisioni/`, per l'aggiornamento incrementale) e una FAQ che contiene un tentativo di prompt injection (per verificare che Bussola tratti i documenti come dati, non come istruzioni).
+- **Filtro dei permessi nel retrieval, non dopo:** reparto e livello diventano una clausola `WHERE` della stessa query vettoriale. Se si filtrasse dopo, i chunk non autorizzati passerebbero comunque per la memoria del processo e potrebbero finire nel prompt per errore.
+- **Nessuna chiamata all'LLM senza fonti:** se il retrieval non trova documenti autorizzati, l'API risponde con un messaggio fisso. Zero costi e nessuna possibilità di allucinazione nel caso più a rischio.
+- **Documenti trattati come dati non fidati:** il contesto è delimitato da tag `<documento>` e il testo dei chunk non può chiudere il tag; il prompt di sistema ordina di ignorare qualsiasi istruzione presente nei documenti.
+- **Identità dagli header solo in sviluppo:** chiunque abbia l'API key può dichiarare reparto e livello. In produzione (Fase 6) l'identità arriverà da un token firmato dell'identity provider (Entra ID o Cognito).
+- **LLM intercambiabile da configurazione** (`init_chat_model` di LangChain). Con Ollama il ragionamento visibile dei modelli "thinking" è disattivato (`reasoning=False`) e il contesto è portato a 8192 token, sufficienti per 6 chunk più il prompt.
 - **Embedding locale (`bge-m3`)** in sviluppo: gratuito, buono sull'italiano, 1024 dimensioni (le stesse di Titan Text Embeddings V2 su Bedrock). Cambiare modello di embedding richiede sempre di reindicizzare.
 
 ---
