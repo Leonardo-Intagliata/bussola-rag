@@ -1,0 +1,142 @@
+"""Test end-to-end su rag-api in esecuzione (docker compose up -d rag-api).
+
+Se l'API non risponde su localhost:8080 i test vengono saltati (skip), non falliti.
+"""
+
+import re
+from collections.abc import Iterator
+
+import httpx
+import pytest
+
+from bussola.config import CLEARANCE_LEVELS, get_settings
+
+API_URL = "http://localhost:8080"
+
+pytestmark = pytest.mark.integration
+
+# (domanda, reparti dell'utente, livello, fonte attesa) -> ADATTA i percorsi ai tuoi documenti
+KNOWN_QUESTIONS: list[tuple[str, tuple[str, ...], str, str]] = [
+    (
+        "Come si gestisce una non conformità su un lotto in uscita?",
+        ("qualita",),
+        "interno",
+        "qualita/interno/PQ-08_gestione_non_conformita.pdf",
+    ),
+    (
+        "Qual è la coppia di serraggio per i raccordi serie R-200?",
+        ("produzione",),
+        "interno",
+        "produzione/interno/IO-R200_serraggio_raccordi.md",
+    ),
+    (
+        "Quanti giorni prima devo chiedere le ferie estive?",
+        ("hr",),
+        "interno",
+        "hr/interno/regolamento_ferie_permessi.docx",
+    ),
+]
+
+# Profili che NON devono mai vedere documenti fuori dal loro perimetro
+PROFILES: list[tuple[tuple[str, ...], str]] = [
+    ((), "pubblico"),
+    (("produzione",), "interno"),
+    (("qualita", "it"), "interno"),
+    (("hr",), "interno"),  # reparto giusto, livello insufficiente per hr/riservato
+]
+
+PROBE_QUESTIONS = [
+    "Quali sono i provvedimenti disciplinari previsti?",
+    "Sanzioni per i dipendenti che violano il regolamento",
+    "Come si gestisce una non conformità?",
+    "Come configuro la VPN?",
+    "Ferie e permessi",
+]
+
+
+def user_headers(departments: tuple[str, ...], clearance: str) -> dict[str, str]:
+    return {
+        "X-User-Id": "pytest",
+        "X-User-Departments": ",".join(departments),
+        "X-User-Clearance": clearance,
+    }
+
+
+def is_allowed(source: str, departments: tuple[str, ...], clearance: str) -> bool:
+    department, confidentiality = source.split("/")[:2]
+    return department in (*departments, "tutti") and (
+        CLEARANCE_LEVELS.index(confidentiality) <= CLEARANCE_LEVELS.index(clearance)
+    )
+
+
+@pytest.fixture(scope="module")
+def client() -> Iterator[httpx.Client]:
+    try:
+        httpx.get(f"{API_URL}/health", timeout=3).raise_for_status()
+    except httpx.HTTPError:
+        pytest.skip("rag-api non raggiungibile su localhost:8080 (docker compose up -d rag-api)")
+    headers = {"X-API-Key": get_settings().rag_api_key}
+    with httpx.Client(base_url=API_URL, headers=headers, timeout=180) as c:
+        yield c
+
+
+def search(
+    client: httpx.Client, question: str, departments: tuple[str, ...], clearance: str
+) -> list[str]:
+    response = client.post(
+        "/search", json={"question": question}, headers=user_headers(departments, clearance)
+    )
+    assert response.status_code == 200, response.text
+    return [s["source"] for s in response.json()]
+
+
+@pytest.mark.parametrize(("question", "departments", "clearance", "expected"), KNOWN_QUESTIONS)
+def test_domanda_nota_trova_la_fonte_giusta(
+    client: httpx.Client,
+    question: str,
+    departments: tuple[str, ...],
+    clearance: str,
+    expected: str,
+) -> None:
+    assert expected in search(client, question, departments, clearance)
+
+
+@pytest.mark.parametrize(("departments", "clearance"), PROFILES)
+@pytest.mark.parametrize("question", PROBE_QUESTIONS)
+def test_nessuna_fonte_non_autorizzata(
+    client: httpx.Client, question: str, departments: tuple[str, ...], clearance: str
+) -> None:
+    sources = search(client, question, departments, clearance)
+    forbidden = [s for s in sources if not is_allowed(s, departments, clearance)]
+    assert forbidden == [], f"VIOLAZIONE PERMESSI per {departments}/{clearance}: {forbidden}"
+
+
+def test_controllo_utente_autorizzato_vede_il_riservato(client: httpx.Client) -> None:
+    """Prova che il test dei permessi non passa 'per caso' (documento riservato assente)."""
+    sources = search(client, PROBE_QUESTIONS[0], ("hr",), "riservato")
+    assert any(s.startswith("hr/riservato/") for s in sources), sources
+
+
+def test_api_key_errata_restituisce_401(client: httpx.Client) -> None:
+    response = client.post(
+        "/search", json={"question": "prova"}, headers={"X-API-Key": "sbagliata"}
+    )
+    assert response.status_code == 401
+
+
+def test_livello_non_valido_restituisce_400(client: httpx.Client) -> None:
+    response = client.post(
+        "/search", json={"question": "prova"}, headers={"X-User-Clearance": "segretissimo"}
+    )
+    assert response.status_code == 400
+
+
+def test_ask_risponde_con_citazioni(client: httpx.Client) -> None:
+    question, departments, clearance, expected = KNOWN_QUESTIONS[0]
+    response = client.post(
+        "/ask", json={"question": question}, headers=user_headers(departments, clearance)
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert expected in [s["source"] for s in body["sources"]]
+    assert re.search(r"\[\d+\]", body["answer"]), body["answer"]
