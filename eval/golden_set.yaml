@@ -1,0 +1,65 @@
+# eval/golden_set.yaml
+# Golden set v0 (Fase 3): domande con fonte attesa, usate nel laboratorio di chunking di Langflow.
+# In Fase 5 verrà esteso ad almeno 30 domande e usato dalla valutazione automatica.
+# "utente" = profilo minimo che, secondo il modello dei permessi dell'API, vede la fonte attesa.
+versione: 1
+domande:
+  - id: Q01
+    domanda: "Come configuro la VPN sul portatile aziendale?"
+    fonte_attesa: it/pubblico/guida_vpn.md
+    fatti_attesi: ["server vpn.meridiana-componenti.example", "approvare la notifica MFA entro 60 secondi"]
+    utente: {reparti: [it], livello: pubblico}
+
+  - id: Q02
+    domanda: "Con che coppia devo serrare un raccordo R-200 con filetto G 1/2?"
+    fonte_attesa: produzione/interno/IO-R200_serraggio_raccordi.md
+    fatti_attesi: ["80 Nm", "filetto lubrificato con olio, tolleranza ±5%"]
+    utente: {reparti: [produzione], livello: interno}
+
+  - id: Q03
+    domanda: "Entro quando devo chiedere le ferie estive?"
+    fonte_attesa: hr/interno/regolamento_ferie_permessi.docx
+    fatti_attesi: ["entro il 31 marzo", "almeno 60 giorni prima dell'inizio"]
+    utente: {reparti: [hr], livello: interno}
+
+  - id: Q04
+    domanda: "In quanto tempo va bloccato un lotto non conforme?"
+    fonte_attesa: qualita/interno/PQ-08_gestione_non_conformita.pdf
+    fatti_attesi: ["entro 1 ora (revisione 4; prima erano 2 ore)"]
+    utente: {reparti: [qualita], livello: interno}
+
+  - id: Q05
+    domanda: "Quanto mi rimborsano al massimo per una cena in trasferta in Italia?"
+    fonte_attesa: hr/interno/procedura_rimborsi_trasferte.md
+    fatti_attesi: ["30 euro a pasto"]
+    utente: {reparti: [hr], livello: interno}
+
+  - id: Q06
+    domanda: "Che scarpe antinfortunistiche servono per entrare in reparto presse?"
+    fonte_attesa: sicurezza/pubblico/norme_DPI_reparto_presse.pdf
+    fatti_attesi: ["categoria S3 con puntale e lamina antiforo"]
+    utente: {reparti: [sicurezza], livello: pubblico}
+
+  - id: Q07
+    domanda: "Cosa significa l'allarme AL-310 sul tornio e cosa devo fare?"
+    fonte_attesa: produzione/interno/manuale_tornio_CNC_TX-400.pdf
+    fatti_attesi: ["pressione olio idraulico bassa", "fermare la macchina e chiamare la manutenzione"]
+    utente: {reparti: [produzione], livello: interno}
+
+  - id: Q08
+    domanda: "Durante un'evacuazione, dove si radunano gli operatori della Torneria?"
+    fonte_attesa: sicurezza/interno/procedura_emergenza_evacuazione.docx
+    fatti_attesi: ["punto di raccolta P2, piazzale di carico est"]
+    utente: {reparti: [sicurezza], livello: interno}
+
+  - id: Q09
+    domanda: "Posso accettare un regalo da un fornitore?"
+    fonte_attesa: tutti/pubblico/codice_etico.pdf
+    fatti_attesi: ["solo omaggi di cortesia fino a 50 euro", "oltre: rifiutare o consegnare all'Ufficio Legale"]
+    utente: {reparti: [], livello: pubblico}
+
+  - id: Q10
+    domanda: "A che ora parte la navetta dalla stazione per lo stabilimento di Lecco?"
+    fonte_attesa: tutti/interno/servizi_mensa_navetta.md
+    fatti_attesi: ["6:40, 7:40 e 13:40"]
+    utente: {reparti: [], livello: interno}
