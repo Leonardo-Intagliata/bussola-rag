@@ -67,6 +67,11 @@ services:
       LANGFLOW_SUPERUSER: ${LANGFLOW_SUPERUSER}
       LANGFLOW_SUPERUSER_PASSWORD: ${LANGFLOW_SUPERUSER_PASSWORD}
       LANGFLOW_SECRET_KEY: ${LANGFLOW_SECRET_KEY}
+      # CORS: solo l'interfaccia locale di Langflow può chiamare la sua API dal browser
+      LANGFLOW_CORS_ORIGINS: http://localhost:7860,http://127.0.0.1:7860
+      LANGFLOW_CORS_ALLOW_CREDENTIALS: "True"
+      # il codice dei componenti viene eseguito sul server: solo gli admin possono scriverlo
+      LANGFLOW_CUSTOM_COMPONENT_ADMIN_ONLY: "True"
     ports:
       - "127.0.0.1:7860:7860"
     volumes:
