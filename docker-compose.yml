@@ -72,6 +72,9 @@ services:
       LANGFLOW_CORS_ALLOW_CREDENTIALS: "True"
       # il codice dei componenti viene eseguito sul server: solo gli admin possono scriverlo
       LANGFLOW_CUSTOM_COMPONENT_ADMIN_ONLY: "True"
+      # Protezione SSRF attiva: Langflow può raggiungere solo questi servizi della rete Compose
+      # (nella Fase 4 si aggiungerà mcp-server). Non autorizzare host.docker.internal (= il tuo PC).
+      LANGFLOW_SSRF_ALLOWED_HOSTS: ollama,postgres
     ports:
       - "127.0.0.1:7860:7860"
     volumes:
