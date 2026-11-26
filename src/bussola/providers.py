@@ -40,5 +40,5 @@ def get_chat_model(settings: Settings) -> BaseChatModel:
     if settings.llm_provider == "ollama":
         kwargs["base_url"] = settings.ollama_base_url
         kwargs["reasoning"] = False  # niente blocchi <think> nella risposta (qwen3 & co.)
-        kwargs["num_ctx"] = 8192  # contesto sufficiente per 6 chunk + prompt
+        kwargs["num_ctx"] = settings.llm_num_ctx  # da LLM_NUM_CTX: limita memoria e contesto
     return init_chat_model(settings.llm_model, model_provider=settings.llm_provider, **kwargs)

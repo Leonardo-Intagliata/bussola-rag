@@ -23,6 +23,9 @@ class Settings(BaseSettings):
 
     llm_provider: str = "anthropic"
     llm_model: str = "claude-sonnet-5-5"
+    # Finestra di contesto per i modelli locali (Ollama): 6 chunk + prompt stanno in ~2.500 token.
+    # Più è alta, più memoria occupa la cache del modello.
+    llm_num_ctx: int = 4096
     retrieval_k: int = 6
 
     rag_api_key: str = "dev-only"

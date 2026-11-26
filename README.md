@@ -28,7 +28,7 @@ A regime sarà raggiungibile in tre modi:
 
 **Risultato della Fase 1:** pipeline di ingestione idempotente. 20 documenti sintetici (PDF, DOCX, Markdown) vengono divisi in chunk, trasformati in embedding locali (`bge-m3`, 1024 dimensioni) e salvati in PostgreSQL + pgvector. I permessi (reparto e riservatezza) derivano dalla posizione del file e sono salvati come colonne filtrabili. Il checksum SHA-256 e gli ID deterministici evitano i duplicati, e una revisione aggiornata di una procedura sostituisce quella vecchia senza lasciare testo superato nell'indice.
 
-**Risultato della Fase 2:** API REST (FastAPI) con `/search`, `/ask` e `/documents`. Il filtro dei permessi (reparto e livello di riservatezza) è applicato *dentro* la query vettoriale di pgvector, quindi i chunk non autorizzati non lasciano mai il database. Le risposte citano le fonti con `[n]` (titolo, percorso e pagina); se non ci sono documenti pertinenti l'LLM non viene chiamato. L'audit su `query_log` registra l'utente pseudonimizzato (hash SHA-256), il canale, le fonti e la latenza. L'LLM si sceglie da configurazione: in sviluppo `qwen3:8b` locale con Ollama, a costo zero. **40 test automatici** (13 unit test e 27 di integrazione contro l'API in Docker) verificano che le domande note trovino la fonte giusta e che, su 4 profili utente × 5 domande, nessuno veda fonti fuori dal proprio perimetro; un test di controllo dimostra che il documento riservato esiste ed è visibile solo a chi ne ha diritto.
+**Risultato della Fase 2:** API REST (FastAPI) con `/search`, `/ask` e `/documents`. Il filtro dei permessi (reparto e livello di riservatezza) è applicato *dentro* la query vettoriale di pgvector, quindi i chunk non autorizzati non lasciano mai il database. Le risposte citano le fonti con `[n]` (titolo, percorso e pagina); se non ci sono documenti pertinenti l'LLM non viene chiamato. L'audit su `query_log` registra l'utente pseudonimizzato (hash SHA-256), il canale, le fonti e la latenza. L'LLM si sceglie da configurazione: in sviluppo un modello locale con Ollama, a costo zero (oggi `qwen3:4b-instruct-2507-q4_K_M`; la Fase 2 è stata sviluppata con `qwen3:8b`). **40 test automatici** (13 unit test e 27 di integrazione contro l'API in Docker) verificano che le domande note trovino la fonte giusta e che, su 4 profili utente × 5 domande, nessuno veda fonti fuori dal proprio perimetro; un test di controllo dimostra che il documento riservato esiste ed è visibile solo a chi ne ha diritto.
 
 ---
 
@@ -128,10 +128,10 @@ Rilanciando `docker compose run --rm ingest` senza modifiche il riepilogo deve i
 
 ### API (Fase 2)
 
-Nel `.env` si sceglie l'LLM: `LLM_PROVIDER=ollama` e `LLM_MODEL=qwen3:8b` (locale, gratuito) oppure `LLM_PROVIDER=anthropic`, `LLM_MODEL=claude-sonnet-5-5` e `ANTHROPIC_API_KEY` (a pagamento, più veloce e preciso).
+Nel `.env` si sceglie l'LLM: `LLM_PROVIDER=ollama`, `LLM_MODEL=qwen3:4b-instruct-2507-q4_K_M` e `LLM_NUM_CTX=4096` (locale, gratuito) oppure `LLM_PROVIDER=anthropic`, `LLM_MODEL=claude-sonnet-5-5` e `ANTHROPIC_API_KEY` (a pagamento, più veloce e preciso).
 
 ```bash
-docker compose exec ollama ollama pull qwen3:8b   # solo con LLM_PROVIDER=ollama
+docker compose exec ollama ollama pull qwen3:4b-instruct-2507-q4_K_M   # solo con LLM_PROVIDER=ollama
 docker compose up -d --build rag-api
 docker compose ps                                 # rag-api deve risultare "healthy"
 curl -s http://localhost:8080/health              # {"status":"ok"}
@@ -175,7 +175,8 @@ I comandi per Langflow e per il server MCP verranno aggiunti man mano che le fas
 - **Nessuna chiamata all'LLM senza fonti:** se il retrieval non trova documenti autorizzati, l'API risponde con un messaggio fisso. Zero costi e nessuna possibilità di allucinazione nel caso più a rischio.
 - **Documenti trattati come dati non fidati:** il contesto è delimitato da tag `<documento>` e il testo dei chunk non può chiudere il tag; il prompt di sistema ordina di ignorare qualsiasi istruzione presente nei documenti.
 - **Identità dagli header solo in sviluppo:** chiunque abbia l'API key può dichiarare reparto e livello. In produzione (Fase 6) l'identità arriverà da un token firmato dell'identity provider (Entra ID o Cognito).
-- **LLM intercambiabile da configurazione** (`init_chat_model` di LangChain). Con Ollama il ragionamento visibile dei modelli "thinking" è disattivato (`reasoning=False`) e il contesto è portato a 8192 token, sufficienti per 6 chunk più il prompt.
+- **LLM intercambiabile da configurazione** (`init_chat_model` di LangChain). Con Ollama il ragionamento visibile dei modelli "thinking" è disattivato (`reasoning=False`) e il contesto è configurabile con `LLM_NUM_CTX` (4096 token in sviluppo: 6 chunk più il prompt stanno in circa 2.500 token).
+- **Modello locale dimensionato sulla memoria disponibile:** in sviluppo si usa `qwen3:4b-instruct-2507-q4_K_M` perché Langflow, Ollama e Postgres devono stare insieme nel budget di memoria di Docker (circa 7,6 GB su un PC da 16 GB). Con `qwen3:8b` e Langflow acceso il processo del modello veniva terminato per memoria esaurita (`unexpected EOF`): il problema è emerso dai test di regressione ed è stato diagnosticato con i log e `docker stats`. Si usa il tag completo della variante *instruct*: il tag generico `qwen3:4b` punta alla variante *thinking*, che ragiona anche con il ragionamento disattivato. In produzione l'LLM è un servizio cloud e si cambia solo da configurazione.
 - **Embedding locale (`bge-m3`)** in sviluppo: gratuito, buono sull'italiano, 1024 dimensioni (le stesse di Titan Text Embeddings V2 su Bedrock). Cambiare modello di embedding richiede sempre di reindicizzare.
 
 ---
