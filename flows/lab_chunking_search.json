@@ -449,7 +449,7 @@
             ],
             "frozen": false,
             "icon": "Ollama",
-            "last_updated": "2026-11-26T19:15:14.298Z",
+            "last_updated": "2026-11-27T10:59:30.779Z",
             "legacy": false,
             "lf_version": "1.13.0",
             "metadata": {
@@ -903,9 +903,9 @@
         },
         "position": {
           "x": 759.9499201721363,
-          "y": 203.79062265733862
+          "y": 205.00672378357348
         },
-        "selected": false,
+        "selected": true,
         "type": "genericNode"
       },
       {
@@ -1423,9 +1423,9 @@
       }
     ],
     "viewport": {
-      "x": 39.610388783291,
-      "y": 113.22400417207984,
-      "zoom": 0.7158537596222906
+      "x": 7.411951667721951,
+      "y": 57.16940647261589,
+      "zoom": 0.8223000360965681
     }
   },
   "description": "Flusso separato dedicato alla ricerca",

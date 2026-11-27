@@ -3,7 +3,10 @@
 Laboratorio visuale per confrontare parametri e prompt **prima** di toccare il codice di produzione
 (`src/bussola/`). I flussi sono esportati da Langflow 1.13.0 (immagine `langflowai/langflow-all`).
 
-**Ripristino:** home di Langflow → *Upload / Import* → file JSON di questa cartella.
+**Ripristino:** home di Langflow → *Upload / Import* → file JSON di questa cartella. Poi, in ogni
+blocco PGVector, clicca il globo nel campo *PostgreSQL Server Connection String* e seleziona
+`PG_LAB_URL`: l'export senza API key svuota tutti i campi di tipo password, compreso il
+riferimento alla variabile globale.
 **Segreti:** i file non contengono password. La connessione al database usa la variabile globale
 `PG_LAB_URL` (tipo *Credential*, cifrata nel database di Langflow) e l'LLM è Ollama locale, senza API key.
 
