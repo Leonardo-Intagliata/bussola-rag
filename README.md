@@ -19,8 +19,8 @@ A regime sarà raggiungibile in tre modi:
 | **0 — Ambiente** | Strumenti installati, PostgreSQL + pgvector e Ollama attivi in Docker Compose | ✅ Completata |
 | **1 — Dati** | Schema DB e ingestione idempotente dei documenti | ✅ Completata |
 | **2 — RAG + API** | `/search` e `/ask` con citazioni e permessi | ✅ Completata |
-| **3 — Langflow** | Prototipo visuale e confronto dei parametri | ⏳ Prossima |
-| **4 — MCP** | Server MCP + uso da Claude e da un agente LangChain | — |
+| **3 — Langflow** | Prototipo visuale e confronto dei parametri | ✅ Completata |
+| **4 — MCP** | Server MCP + uso da Claude e da un agente LangChain | ⏳ Prossima |
 | **5 — Qualità** | Valutazione (golden set), osservabilità, hardening | — |
 | **6 — Cloud** | Deploy di staging su Azure **oppure** AWS | — |
 
@@ -29,6 +29,8 @@ A regime sarà raggiungibile in tre modi:
 **Risultato della Fase 1:** pipeline di ingestione idempotente. 20 documenti sintetici (PDF, DOCX, Markdown) vengono divisi in chunk, trasformati in embedding locali (`bge-m3`, 1024 dimensioni) e salvati in PostgreSQL + pgvector. I permessi (reparto e riservatezza) derivano dalla posizione del file e sono salvati come colonne filtrabili. Il checksum SHA-256 e gli ID deterministici evitano i duplicati, e una revisione aggiornata di una procedura sostituisce quella vecchia senza lasciare testo superato nell'indice.
 
 **Risultato della Fase 2:** API REST (FastAPI) con `/search`, `/ask` e `/documents`. Il filtro dei permessi (reparto e livello di riservatezza) è applicato *dentro* la query vettoriale di pgvector, quindi i chunk non autorizzati non lasciano mai il database. Le risposte citano le fonti con `[n]` (titolo, percorso e pagina); se non ci sono documenti pertinenti l'LLM non viene chiamato. L'audit su `query_log` registra l'utente pseudonimizzato (hash SHA-256), il canale, le fonti e la latenza. L'LLM si sceglie da configurazione: in sviluppo un modello locale con Ollama, a costo zero (oggi `qwen3:4b-instruct-2507-q4_K_M`; la Fase 2 è stata sviluppata con `qwen3:8b`). **40 test automatici** (13 unit test e 27 di integrazione contro l'API in Docker) verificano che le domande note trovino la fonte giusta e che, su 4 profili utente × 5 domande, nessuno veda fonti fuori dal proprio perimetro; un test di controllo dimostra che il documento riservato esiste ed è visibile solo a chi ne ha diritto.
+
+**Risultato della Fase 3:** laboratorio visuale in Langflow 1.13 (versione scelta perché fino alla 1.12.8 ci sono due CVE critiche) con login obbligatorio, CORS limitato a localhost, protezione SSRF attiva con allowlist dei soli servizi necessari (`ollama`, `postgres`) e un database dedicato `bussola_lab`, senza alcun accesso all'indice di produzione. Su un golden set di 10 domande ho confrontato tre configurazioni di chunking (500, 1000 e 1500 caratteri): la fonte giusta è sempre al primo posto (hit@4 10/10, MRR 1,00), ma con i chunk grandi il contesto passato all'LLM contiene più rumore, quindi resta 1000/150. Nel prompt lab ho iterato quattro versioni del prompt di sistema: citazioni corrette, nessun ufficio inventato e una prompt injection respinta, dopo aver verificato che la nota malevola arrivava davvero al modello (il primo test passava per caso). La versione finale è stata portata nel codice e verificata con i test di regressione. Risultati, limiti e problemi risolti sono in [`flows/README.md`](flows/README.md).
 
 ---
 
@@ -61,14 +63,14 @@ flowchart LR
 | `ollama` | 11434 | Modello di embedding locale (`bge-m3`, 1024 dimensioni) e LLM locale opzionale | Fase 0 ✅ |
 | `ingest` | — | Job una tantum: carica, divide e indicizza i documenti | Fase 1 ✅ |
 | `rag-api` | 8080 | Retrieval, generazione della risposta con citazioni, filtri di permesso | Fase 2 ✅ |
-| `langflow` | 7860 | Prototipazione visuale dei flussi | Fase 3 |
+| `langflow` | 7860 | Prototipazione visuale dei flussi | Fase 3 ✅ |
 | `mcp-server` | 8000 | Espone Bussola come tool/resource/prompt MCP (Streamable HTTP, `/mcp`) | Fase 4 |
 
 > **Porta 5433 per PostgreSQL.** Sull'host Postgres è esposto sulla 5433 per non entrare in conflitto con un PostgreSQL già installato localmente. Dentro la rete Compose i servizi lo raggiungono come `postgres:5432`. Tutte le porte sono pubblicate solo su `127.0.0.1`.
 
 ---
 
-## Avvio rapido (stato attuale: Fase 2)
+## Avvio rapido (stato attuale: Fase 3)
 
 Prerequisiti: Docker Desktop (backend WSL2) o Docker Engine con Compose v2, Git, [uv](https://docs.astral.sh/uv/), Python 3.12. Su Windows i comandi vanno lanciati in **Git Bash**.
 
@@ -156,7 +158,16 @@ Test completi (gli integration test vengono saltati se `rag-api` non è attivo):
 uv run pytest -q          # atteso: 40 passed
 ```
 
-I comandi per Langflow e per il server MCP verranno aggiunti man mano che le fasi saranno completate.
+### Langflow (Fase 3)
+
+```bash
+docker compose up -d langflow
+docker compose logs -f langflow     # attendi l'avvio sulla porta 7860, poi Ctrl+C
+```
+
+Apri http://localhost:7860 ed entra con `LANGFLOW_SUPERUSER` / `LANGFLOW_SUPERUSER_PASSWORD`. Al primo avvio crea in **Settings → Global Variables** la variabile `PG_LAB_URL` (tipo *Credential*) con valore `postgresql://langflow:<LANGFLOW_DB_PASSWORD>@postgres:5432/bussola_lab`, poi importa i flussi da `flows/` seguendo [`flows/README.md`](flows/README.md). Con 16 GB di RAM conviene accendere Langflow solo quando serve (`docker compose stop langflow` a fine sessione).
+
+Il comando per il server MCP verrà aggiunto con la Fase 4.
 
 ---
 
@@ -214,7 +225,7 @@ La documentazione tecnica di dettaglio (setup, database, container, LangChain, L
 
 ## Stack
 
-Python 3.12 · uv · LangChain 1.x · langchain-postgres (`PGVectorStore`) · PostgreSQL 17 + pgvector · Ollama · FastAPI · MCP Python SDK 2.x (spec MCP 2026-07-28) · Langflow 1.10+ · Docker Compose · Azure / AWS
+Python 3.12 · uv · LangChain 1.x · langchain-postgres (`PGVectorStore`) · PostgreSQL 17 + pgvector · Ollama · FastAPI · MCP Python SDK 2.x (spec MCP 2026-07-28) · Langflow 1.13 · Docker Compose · Azure / AWS
 
 ## Licenza e note
 
