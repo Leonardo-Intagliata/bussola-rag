@@ -1,0 +1,8 @@
+# mcp_server/.dockerignore
+# Il contesto di build è mcp_server/: nell'immagine entrano solo pyproject, uv.lock e server.py.
+.env
+.venv
+__pycache__
+.pytest_cache
+.ruff_cache
+tests

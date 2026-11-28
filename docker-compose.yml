@@ -1,4 +1,4 @@
-# docker-compose.yml  (stato Fase 3: postgres, ollama, rag-api, langflow, ingest)
+# docker-compose.yml  (stato Fase 4: postgres, ollama, rag-api, mcp-server, langflow, ingest)
 name: bussola
 
 services:
@@ -52,6 +52,29 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  mcp-server:
+    build: ./mcp_server
+    restart: unless-stopped
+    # Niente env_file: il server MCP riceve solo ciò che gli serve (minimo privilegio).
+    # Non conosce le password del database né la chiave Anthropic.
+    environment:
+      BUSSOLA_API_URL: http://rag-api:8080
+      RAG_API_KEY: ${RAG_API_KEY}
+      MCP_USER_DEPARTMENTS: ${MCP_USER_DEPARTMENTS}
+      MCP_USER_CLEARANCE: ${MCP_USER_CLEARANCE}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      rag-api:
+        condition: service_healthy
+    healthcheck:
+      # l'endpoint MCP accetta solo POST JSON-RPC: basta verificare che la porta risponda
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), timeout=3).close()"]
       interval: 10s
       timeout: 5s
       retries: 10
