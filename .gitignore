@@ -6,3 +6,7 @@ __pycache__/
 .pytest_cache/
 # I documenti in data/ sono sintetici e vengono versionati.
 # Con documenti aziendali reali: escludere data/raw/ e non pubblicarli mai.
+
+# Backup del database: contengono anche i documenti riservati e l'audit, mai su git
+*.dump
+*.sql.gz
