@@ -1,0 +1,22 @@
+# mcp_server/pyproject.toml
+[project]
+name = "bussola-mcp"
+version = "0.1.0"
+description = "Server MCP di Bussola: adattatore sottile sopra l'API REST"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    # <3: un futuro "uv lock --upgrade" non porterà una 3.x con cambi incompatibili
+    "mcp[cli]>=2.3,<3",
+    # l'SDK 2.x usa httpx2 e non installa più httpx: lo dichiariamo noi
+    "httpx>=0.28,<1",
+    "pydantic-settings>=2.6,<3",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=1.0"]
+
+[tool.pytest.ini_options]
+# permette ai test di fare "import server" (server.py è nella cartella mcp_server)
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
