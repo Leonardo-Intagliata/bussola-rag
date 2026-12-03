@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from bussola.config import CLEARANCE_LEVELS, get_settings
 from bussola.providers import get_chat_model
-from bussola.rag import UserContext, answer, retrieve
+from bussola.rag import UserContext, answer, cited_ids, retrieve
 from bussola.vectorstore import get_store
 
 settings = get_settings()
@@ -76,6 +76,8 @@ class Source(BaseModel):
     source: str
     page: int | None
     excerpt: str
+    # distanza coseno dalla domanda (0 = identico): serve a calibrare RETRIEVAL_MAX_DISTANCE
+    distance: float | None = None
 
 
 class AskResponse(BaseModel):
@@ -92,6 +94,7 @@ def to_sources(docs: list[Document]) -> list[Source]:
             source=d.metadata["source"],
             page=d.metadata.get("page"),
             excerpt=d.page_content[:300],
+            distance=d.metadata.get("distance"),
         )
         for i, d in enumerate(docs, start=1)
     ]
@@ -118,18 +121,35 @@ def health() -> dict[str, str]:
 
 @app.post("/search", dependencies=[Auth])
 def search(req: AskRequest, user: User, request: Request) -> list[Source]:
-    docs = retrieve(request.app.state.store, req.question, user, settings.retrieval_k)
+    docs = retrieve(
+        request.app.state.store,
+        req.question,
+        user,
+        settings.retrieval_k,
+        settings.retrieval_max_distance,
+    )
     return to_sources(docs)
 
 
 @app.post("/ask", dependencies=[Auth])
 def ask(req: AskRequest, user: User, request: Request) -> AskResponse:
     start = time.perf_counter()
-    docs = retrieve(request.app.state.store, req.question, user, settings.retrieval_k)
+    docs = retrieve(
+        request.app.state.store,
+        req.question,
+        user,
+        settings.retrieval_k,
+        settings.retrieval_max_distance,
+    )
     text = answer(request.app.state.llm, req.question, docs)
-    sources = to_sources(docs)
+    retrieved = to_sources(docs)
+    # All'utente solo le fonti citate nella risposta (gli id restano quelli dei [n] nel testo).
+    # Risposta "non ho trovato" = nessuna citazione = nessuna fonte.
+    cited = cited_ids(text)
+    sources = [s for s in retrieved if s.id in cited]
     ms = int((time.perf_counter() - start) * 1000)
-    audit(user, req.channel, req.question, sources, ms)
+    # L'audit registra tutto ciò che il retrieval ha passato all'LLM, non solo le fonti citate.
+    audit(user, req.channel, req.question, retrieved, ms)
     return AskResponse(answer=text, sources=sources, latency_ms=ms)
 
 

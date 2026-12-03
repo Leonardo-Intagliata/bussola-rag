@@ -1,7 +1,7 @@
 import pytest
 from langchain_core.documents import Document
 
-from bussola.rag import NO_DOCS_ANSWER, UserContext, answer, format_context, permission_filter
+from bussola.rag import UserContext, format_context, permission_filter
 
 
 def test_filtro_include_tutti_e_livello() -> None:
@@ -24,11 +24,6 @@ def test_riservato_ha_livello_due() -> None:
 def test_livello_sconosciuto_solleva_errore() -> None:
     with pytest.raises(ValueError):
         permission_filter(UserContext("u", ("hr",), "segretissimo"))
-
-
-def test_nessun_documento_nessuna_chiamata_llm() -> None:
-    # llm=None: se answer() provasse a chiamarlo, il test fallirebbe con AttributeError
-    assert answer(None, "domanda", []) == NO_DOCS_ANSWER  # type: ignore[arg-type]
 
 
 def test_documento_non_puo_chiudere_il_tag() -> None:

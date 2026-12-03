@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     # Più è alta, più memoria occupa la cache del modello.
     llm_num_ctx: int = 4096
     retrieval_k: int = 6
+    # Distanza coseno massima di un chunk dalla domanda (0 = identico, 1 = nessuna relazione).
+    # None = soglia spenta. Il valore si sceglie con scripts/calibra_soglia.py, non a occhio.
+    retrieval_max_distance: float | None = None
 
     rag_api_key: str = "dev-only"
     log_level: str = "INFO"
