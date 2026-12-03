@@ -45,4 +45,7 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pytest.ini_options]
+# Solo la suite della radice. mcp_server/ ha i suoi test e il suo ambiente:
+# cd mcp_server && uv run pytest
+testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"

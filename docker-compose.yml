@@ -63,9 +63,10 @@ services:
     # Non conosce le password del database né la chiave Anthropic.
     environment:
       BUSSOLA_API_URL: http://rag-api:8080
-      RAG_API_KEY: ${RAG_API_KEY}
-      MCP_USER_DEPARTMENTS: ${MCP_USER_DEPARTMENTS}
-      MCP_USER_CLEARANCE: ${MCP_USER_CLEARANCE}
+      # ":?" = se la variabile manca o è vuota, compose si ferma con questo messaggio
+      RAG_API_KEY: "${RAG_API_KEY:?RAG_API_KEY mancante nel .env}"
+      MCP_USER_DEPARTMENTS: "${MCP_USER_DEPARTMENTS:?MCP_USER_DEPARTMENTS mancante nel .env}"
+      MCP_USER_CLEARANCE: "${MCP_USER_CLEARANCE:?MCP_USER_CLEARANCE mancante nel .env}"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "127.0.0.1:8000:8000"

@@ -9,14 +9,15 @@ Avvio (dalla cartella mcp_server):
 import argparse
 import json
 import logging
-from typing import Annotated, Any
+import re
+from typing import Annotated, Any, Literal
 
 import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,18 +27,29 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=("../.env", ".env"), extra="ignore")
 
     bussola_api_url: str = "http://localhost:8080"
-    rag_api_key: str = "dev-only"
+    # Obbligatoria e senza valore predefinito: se manca, il server non parte (fail fast)
+    # invece di avviarsi e fallire più tardi con un 401. SecretStr la nasconde da log e repr.
+    rag_api_key: SecretStr
     # SVILUPPO: identità fissa. PRODUZIONE: dai claim del token OAuth del client.
     mcp_user_id: str = "utente-mcp-dev"
     mcp_user_departments: str = "it"
-    mcp_user_clearance: str = "pubblico"
+    # Literal: un errore di battitura (es. "riservata") blocca l'avvio
+    # invece di produrre un errore 400 a ogni chiamata
+    mcp_user_clearance: Literal["pubblico", "interno", "riservato"] = "pubblico"
     # Header Host/Origin accettati in HTTP (protezione DNS rebinding).
     # "mcp-server" serve quando il client è un altro container (Langflow, passo 4.6).
     mcp_allowed_hosts: str = "localhost:*,127.0.0.1:*,mcp-server:*"
     mcp_allowed_origins: str = "http://localhost:*,http://127.0.0.1:*"
-    # /ask con un LLM locale su CPU può richiedere decine di secondi
-    api_timeout_s: float = 90.0
+    # /ask con un LLM locale su CPU ha richiesto fino a ~100 s (query_log, novembre 2026)
+    api_timeout_s: float = 180.0
     log_level: str = "INFO"
+
+    @field_validator("rag_api_key")
+    @classmethod
+    def _chiave_non_vuota(cls, valore: SecretStr) -> SecretStr:
+        if not valore.get_secret_value().strip():
+            raise ValueError("RAG_API_KEY è vuota")
+        return valore
 
 
 settings = Settings()
@@ -76,7 +88,7 @@ def _csv(value: str) -> list[str]:
 
 def _headers() -> dict[str, str]:
     return {
-        "X-API-Key": settings.rag_api_key,
+        "X-API-Key": settings.rag_api_key.get_secret_value(),
         "X-User-Id": settings.mcp_user_id,
         "X-User-Departments": settings.mcp_user_departments,
         "X-User-Clearance": settings.mcp_user_clearance,
@@ -95,6 +107,12 @@ async def _call_api(method: str, path: str, payload: dict[str, Any] | None = Non
 
 def _messaggio_errore(path: str, exc: httpx.HTTPError) -> str:
     """Messaggio utile per il modello, senza dettagli interni."""
+    if isinstance(exc, httpx.ReadTimeout):
+        log.warning("API %s: nessuna risposta entro %.0f s", path, settings.api_timeout_s)
+        return (
+            f"Bussola API non ha risposto entro {settings.api_timeout_s:.0f} secondi: "
+            "riprova tra poco (il modello potrebbe essere in caricamento)."
+        )
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
         log.warning("API %s ha risposto %s", path, code)
@@ -119,13 +137,26 @@ async def _get(path: str) -> Any:
         raise ResourceError(_messaggio_errore(path, exc)) from exc
 
 
+# "<documento", "</documento", "< / Documento"...: qualsiasi forma che apra o chiuda il delimitatore
+_TAG_DOCUMENTO = re.compile(r"<(\s*/?\s*documento)", re.IGNORECASE)
+
+
+def _neutralizza(testo: str) -> str:
+    """Impedisce al testo di un documento di chiudere (o aprire) il delimitatore <documento>."""
+    return _TAG_DOCUMENTO.sub(r"‹\1", testo)
+
+
 def _riferimento(fonte: dict[str, Any]) -> str:
     pagina = f", pag. {fonte['page']}" if fonte.get("page") else ""
     return f"[{fonte['id']}] {fonte['title']} ({fonte['source']}{pagina})"
 
 
 # --- tool -------------------------------------------------------------------
-@mcp.tool(title="Cerca nei documenti aziendali", annotations=SOLO_LETTURA)
+# structured_output=False: il risultato è testo per l'LLM; senza, l'SDK lo duplicherebbe
+# anche in structured_content ({"result": ...}), raddoppiando il payload.
+@mcp.tool(
+    title="Cerca nei documenti aziendali", annotations=SOLO_LETTURA, structured_output=False
+)
 async def cerca_documenti(
     query: Annotated[
         str,
@@ -146,13 +177,13 @@ async def cerca_documenti(
     if not risultati:
         return "Nessun documento pertinente tra quelli accessibili all'utente."
     blocchi = [
-        f"{_riferimento(r)}\n<documento>\n{r['excerpt']}\n</documento>"
+        f"{_riferimento(r)}\n<documento>\n{_neutralizza(r['excerpt'])}\n</documento>"
         for r in risultati[:max_risultati]
     ]
     return AVVISO_DOCUMENTI + "\n\n".join(blocchi)
 
 
-@mcp.tool(title="Chiedi a Bussola", annotations=SOLO_LETTURA)
+@mcp.tool(title="Chiedi a Bussola", annotations=SOLO_LETTURA, structured_output=False)
 async def chiedi_a_bussola(
     domanda: Annotated[
         str, Field(min_length=3, max_length=2000, description="La domanda dell'utente")

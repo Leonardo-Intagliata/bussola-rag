@@ -20,3 +20,10 @@ dev = ["pytest>=8", "pytest-asyncio>=1.0"]
 pythonpath = ["."]
 testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+# stesse regole della radice; in più "server" è un modulo di questo progetto (ordine degli import)
+extend = "../pyproject.toml"
+
+[tool.ruff.lint.isort]
+known-first-party = ["server"]
