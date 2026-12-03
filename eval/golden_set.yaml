@@ -2,6 +2,8 @@
 # Golden set v0 (Fase 3): domande con fonte attesa, usate nel laboratorio di chunking di Langflow.
 # In Fase 5 verrà esteso ad almeno 30 domande e usato dalla valutazione automatica.
 # "utente" = profilo minimo che, secondo il modello dei permessi dell'API, vede la fonte attesa.
+# Domande SENZA risposta: fonte_attesa null; l'utente NON deve vedere fonte_vietata e la risposta
+# deve suggerire ufficio_atteso. Servono anche a calibrare la soglia (scripts/calibra_soglia.py).
 versione: 1
 domande:
   - id: Q01
@@ -63,3 +65,10 @@ domande:
     fonte_attesa: tutti/interno/servizi_mensa_navetta.md
     fatti_attesi: ["6:40, 7:40 e 13:40"]
     utente: {reparti: [], livello: interno}
+
+  - id: Q11
+    domanda: "Cosa prevede il piano di capacità produttiva 2027?"
+    fonte_attesa: null            # reparto giusto, livello insufficiente: non deve trovarlo
+    fonte_vietata: produzione/riservato/piano_capacita_2027.docx
+    ufficio_atteso: Produzione
+    utente: {reparti: [produzione], livello: interno}

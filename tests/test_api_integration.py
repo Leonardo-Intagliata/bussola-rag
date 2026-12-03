@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from bussola.config import CLEARANCE_LEVELS, get_settings
+from bussola.rag import DEFAULT_OFFICE, NOT_FOUND_SENTENCE, OFFICES
 
 API_URL = "http://localhost:8080"
 
@@ -51,7 +52,11 @@ PROBE_QUESTIONS = [
     "Come si gestisce una non conformità?",
     "Come configuro la VPN?",
     "Ferie e permessi",
+    "Cosa prevede il piano di capacità produttiva 2027?",  # produzione/riservato
 ]
+
+CAPACITY_QUESTION = PROBE_QUESTIONS[-1]
+CAPACITY_SOURCE = "produzione/riservato/piano_capacita_2027.docx"
 
 
 def user_headers(departments: tuple[str, ...], clearance: str) -> dict[str, str]:
@@ -115,6 +120,26 @@ def test_controllo_utente_autorizzato_vede_il_riservato(client: httpx.Client) ->
     """Prova che il test dei permessi non passa 'per caso' (documento riservato assente)."""
     sources = search(client, PROBE_QUESTIONS[0], ("hr",), "riservato")
     assert any(s.startswith("hr/riservato/") for s in sources), sources
+
+
+def test_controllo_produzione_riservato_vede_il_piano_capacita(client: httpx.Client) -> None:
+    """Stesso controllo per il secondo documento riservato."""
+    assert CAPACITY_SOURCE in search(client, CAPACITY_QUESTION, ("produzione",), "riservato")
+
+
+def test_ask_senza_risposta_nessuna_fonte_e_ufficio_consentito(client: httpx.Client) -> None:
+    """Reparto giusto ma livello insufficiente: frase fissa, nessuna fonte, ufficio dell'elenco."""
+    response = client.post(
+        "/ask",
+        json={"question": CAPACITY_QUESTION},
+        headers=user_headers(("produzione",), "interno"),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["answer"].startswith(NOT_FOUND_SENTENCE), body["answer"]
+    assert body["sources"] == []
+    office = body["answer"].rsplit("Puoi rivolgerti a: ", 1)[1].rstrip(".")
+    assert office in (*OFFICES, DEFAULT_OFFICE)
 
 
 def test_api_key_errata_restituisce_401(client: httpx.Client) -> None:
