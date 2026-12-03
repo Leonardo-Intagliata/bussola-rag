@@ -195,8 +195,12 @@ async def chiedi_a_bussola(
     non bastano, la risposta lo dice e indica l'ufficio a cui rivolgersi."""
     log.info("tool=chiedi_a_bussola")
     data = await _post("/ask", {"question": domanda, "channel": "mcp"})
+    # L'API restituisce solo le fonti citate: se non ce ne sono (risposta "non ho trovato")
+    # niente sezione "Fonti", che farebbe sembrare pertinenti documenti non usati.
+    if not data["sources"]:
+        return data["answer"]
     fonti = "\n".join(_riferimento(s) for s in data["sources"])
-    return f"{data['answer']}\n\nFonti:\n{fonti or 'nessuna'}"
+    return f"{data['answer']}\n\nFonti:\n{fonti}"
 
 
 # --- resource e prompt ------------------------------------------------------

@@ -105,6 +105,26 @@ async def test_chiedi_a_bussola_riporta_le_fonti(api_finta: list[tuple[str, Any]
 
 
 @pytest.mark.asyncio
+async def test_risposta_senza_fonti_niente_sezione_fonti(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_post(path: str, payload: dict[str, Any]) -> Any:
+        return {
+            "answer": "Non ho trovato questa informazione nei documenti a cui hai accesso.\n"
+            "Puoi rivolgerti a: Produzione.",
+            "sources": [],
+            "latency_ms": 10,
+        }
+
+    monkeypatch.setattr(server, "_post", fake_post)
+    async with Client(server.mcp) as client:
+        risultato = await client.call_tool(
+            "chiedi_a_bussola", {"domanda": "Cosa prevede il piano di capacità 2027?"}
+        )
+    testo = risultato.content[0].text
+    assert testo.endswith("Puoi rivolgerti a: Produzione.")
+    assert "Fonti" not in testo
+
+
+@pytest.mark.asyncio
 async def test_api_irraggiungibile_errore_chiaro(monkeypatch: pytest.MonkeyPatch) -> None:
     # porta 1 su localhost: nessun servizio in ascolto, la connessione viene rifiutata
     monkeypatch.setattr(server.settings, "bussola_api_url", "http://127.0.0.1:1")
