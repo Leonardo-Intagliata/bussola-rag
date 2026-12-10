@@ -1,13 +1,13 @@
 # 🧭 Bussola — Assistente documentale RAG per Meridiana Componenti
 
 > Progetto semi-reale a scopo formativo e di portfolio. *Meridiana Componenti S.p.A.* è un'azienda **fittizia**; architettura, stack e processi sono invece quelli usati in progetti aziendali reali.
-> Versioni e servizi verificati a **novembre 2026**.
+> Versioni e servizi verificati a **dicembre 2026**.
 
 Bussola è un assistente che risponde in linguaggio naturale alle domande dei dipendenti usando **solo** la documentazione interna (procedure qualità, manuali macchine, policy HR, knowledge base IT), **citando le fonti** e **rispettando i permessi** di ciascun reparto.
 
-A regime sarà raggiungibile in tre modi:
+È raggiungibile in tre modi:
 - **API REST** (FastAPI): per integrarlo in intranet, portale o chatbot;
-- **Server MCP**: per usarlo da Claude Desktop, Claude Code, Langflow o qualsiasi client compatibile con il Model Context Protocol;
+- **Server MCP**: per usarlo da Claude Desktop, da un agente LangChain o da qualsiasi client compatibile con il Model Context Protocol;
 - **Langflow**: per prototipare visualmente nuovi flussi senza toccare il codice di produzione.
 
 ---
@@ -20,8 +20,8 @@ A regime sarà raggiungibile in tre modi:
 | **1 — Dati** | Schema DB e ingestione idempotente dei documenti | ✅ Completata |
 | **2 — RAG + API** | `/search` e `/ask` con citazioni e permessi | ✅ Completata |
 | **3 — Langflow** | Prototipo visuale e confronto dei parametri | ✅ Completata |
-| **4 — MCP** | Server MCP + uso da Claude e da un agente LangChain | ⏳ Prossima |
-| **5 — Qualità** | Valutazione (golden set), osservabilità, hardening | — |
+| **4 — MCP** | Server MCP + uso da Claude e da un agente LangChain | ✅ Completata |
+| **5 — Qualità** | Valutazione (golden set), osservabilità, hardening | ⏳ Prossima |
 | **6 — Cloud** | Deploy di staging su Azure **oppure** AWS | — |
 
 **Risultato della Fase 0:** ambiente di sviluppo riproducibile con PostgreSQL 17 + pgvector e Ollama (`bge-m3`, 1024 dimensioni) in Docker Compose, con healthcheck, porte esposte solo su localhost, segreti fuori dal repository e dipendenze Python bloccate con `uv.lock`.
@@ -32,9 +32,11 @@ A regime sarà raggiungibile in tre modi:
 
 **Risultato della Fase 3:** laboratorio visuale in Langflow 1.13 (versione scelta perché fino alla 1.12.8 ci sono due CVE critiche) con login obbligatorio, CORS limitato a localhost, protezione SSRF attiva con allowlist dei soli servizi necessari (`ollama`, `postgres`) e un database dedicato `bussola_lab`, senza alcun accesso all'indice di produzione. Su un golden set di 10 domande ho confrontato tre configurazioni di chunking (500, 1000 e 1500 caratteri): la fonte giusta è sempre al primo posto (hit@4 10/10, MRR 1,00), ma con i chunk grandi il contesto passato all'LLM contiene più rumore, quindi resta 1000/150. Nel prompt lab ho iterato quattro versioni del prompt di sistema: citazioni corrette, nessun ufficio inventato e una prompt injection respinta, dopo aver verificato che la nota malevola arrivava davvero al modello (il primo test passava per caso). La versione finale è stata portata nel codice e verificata con i test di regressione. Risultati, limiti e problemi risolti sono in [`flows/README.md`](flows/README.md).
 
+**Risultato della Fase 4:** Bussola è un **server MCP** in sola lettura (MCP Python SDK 2.x, Streamable HTTP *stateless*) con due tool (`cerca_documenti`, `chiedi_a_bussola`), una resource (`bussola://documenti`) e un prompt (`riassunto_procedura`). Il server è un adattatore sottile sopra l'API: retrieval, permessi e audit restano in un solo posto. Verificato in MCP Inspector sia con la revisione del protocollo **2026-07-28** (nessun handshake né sessione: header `MCP-Protocol-Version` su ogni richiesta) sia con quella precedente, e usato da **Claude Desktop** (stdio) e da un **agente LangChain** (`src/bussola/agent.py`) che diventa a sua volta client MCP e compone risposte da più ricerche. Durante la fase ho reso le risposte più affidabili: vengono mostrate solo le fonti effettivamente citate; l'ufficio a cui rivolgersi quando manca la risposta è scelto da una chiamata separata che vede solo la domanda (prima il modello da 4B si lasciava influenzare dal reparto dei documenti); una **soglia di distanza calibrata sui dati** (0,55: sul golden set le fonti giuste stanno sotto 0,50, le domande senza risposta sopra 0,60) evita che le domande fuori perimetro arrivino all'LLM con documenti non pertinenti. Una revisione di sicurezza ha corretto quattro problemi: un file spostato da `interno/` a `riservato/` restava visibile con i vecchi permessi (ora l'ingestione toglie dall'indice i file spostati o cancellati), l'API partiva con una chiave di default, il filtro anti-injection non copriva le varianti del tag `<documento>` e i container ricevevano tutto il `.env` (ora solo le variabili che servono). Ogni correzione ha un test che dimostra il problema.
+
 ---
 
-## Architettura (obiettivo)
+## Architettura
 
 ```mermaid
 flowchart LR
@@ -46,15 +48,16 @@ flowchart LR
         O[Ollama<br/>bge-m3] -.embedding.-> I
         API[rag-api<br/>FastAPI + LangChain] --> PG
         O -.embedding.-> API
-        MCP[mcp-server<br/>MCP Python SDK 2.x] -->|HTTP| API
-        LF[Langflow] -->|MCP Tools| MCP
-        LF --> PG
+        MCP[mcp-server<br/>MCP Python SDK 2.x] -->|HTTP + API key| API
+        LF[Langflow<br/>laboratorio] --> PG
     end
     LLM[(LLM<br/>Claude API / Ollama<br/>Foundry / Bedrock)]
     API --> LLM
     D --> I
     U1[Intranet / app] --> API
-    U2[Claude Desktop / Claude Code] --> MCP
+    U2[Claude Desktop] -->|MCP stdio| MCP
+    AG[Agente LangChain<br/>agent.py] -->|MCP Streamable HTTP| MCP
+    AG --> LLM
 ```
 
 | Servizio | Porta locale | Ruolo | Disponibile da |
@@ -64,13 +67,13 @@ flowchart LR
 | `ingest` | — | Job una tantum: carica, divide e indicizza i documenti | Fase 1 ✅ |
 | `rag-api` | 8080 | Retrieval, generazione della risposta con citazioni, filtri di permesso | Fase 2 ✅ |
 | `langflow` | 7860 | Prototipazione visuale dei flussi | Fase 3 ✅ |
-| `mcp-server` | 8000 | Espone Bussola come tool/resource/prompt MCP (Streamable HTTP, `/mcp`) | Fase 4 |
+| `mcp-server` | 8000 | Espone Bussola come tool/resource/prompt MCP (Streamable HTTP, `/mcp`) | Fase 4 ✅ |
 
 > **Porta 5433 per PostgreSQL.** Sull'host Postgres è esposto sulla 5433 per non entrare in conflitto con un PostgreSQL già installato localmente. Dentro la rete Compose i servizi lo raggiungono come `postgres:5432`. Tutte le porte sono pubblicate solo su `127.0.0.1`.
 
 ---
 
-## Avvio rapido (stato attuale: Fase 3)
+## Avvio rapido (stato attuale: Fase 4)
 
 Prerequisiti: Docker Desktop (backend WSL2) o Docker Engine con Compose v2, Git, [uv](https://docs.astral.sh/uv/), Python 3.12. Su Windows i comandi vanno lanciati in **Git Bash**.
 
@@ -139,6 +142,14 @@ docker compose ps                                 # rag-api deve risultare "heal
 curl -s http://localhost:8080/health              # {"status":"ok"}
 ```
 
+`RAG_API_KEY` è obbligatoria (almeno 32 caratteri casuali): senza, `rag-api` non parte. `rag-api` e `ingest` usano lo stesso `Dockerfile` ma sono **due immagini distinte**: dopo una modifica a `src/` vanno ricostruite entrambe.
+
+```bash
+docker compose build rag-api ingest && docker compose up -d rag-api
+```
+
+Con `RETRIEVAL_MAX_DISTANCE` (es. `0.55`) i chunk troppo lontani dalla domanda vengono scartati prima dell'LLM. Il valore si sceglie con `uv run python scripts/calibra_soglia.py`, che misura le distanze sul golden set con la soglia spenta.
+
 Documentazione interattiva degli endpoint: http://localhost:8080/docs
 
 Esempio di domanda (in sviluppo l'identità dell'utente arriva dagli header `X-User-*`):
@@ -155,7 +166,9 @@ curl -s -X POST http://localhost:8080/ask \
 Test completi (gli integration test vengono saltati se `rag-api` non è attivo):
 
 ```bash
-uv run pytest -q          # atteso: 40 passed
+uv run pytest -q                                   # atteso: 74 passed, 1 skipped (test dell'agente)
+uv run --extra agent pytest -q tests/test_agent.py # test dell'agente (4 passed)
+cd mcp_server && uv run pytest -q && cd ..         # test del server MCP
 ```
 
 ### Langflow (Fase 3)
@@ -167,7 +180,39 @@ docker compose logs -f langflow     # attendi l'avvio sulla porta 7860, poi Ctrl
 
 Apri http://localhost:7860 ed entra con `LANGFLOW_SUPERUSER` / `LANGFLOW_SUPERUSER_PASSWORD`. Al primo avvio crea in **Settings → Global Variables** la variabile `PG_LAB_URL` (tipo *Credential*) con valore `postgresql://langflow:<LANGFLOW_DB_PASSWORD>@postgres:5432/bussola_lab`, poi importa i flussi da `flows/` seguendo [`flows/README.md`](flows/README.md). Con 16 GB di RAM conviene accendere Langflow solo quando serve (`docker compose stop langflow` a fine sessione).
 
-Il comando per il server MCP verrà aggiunto con la Fase 4.
+### Server MCP (Fase 4)
+
+```bash
+docker compose up -d --build mcp-server
+docker compose ps mcp-server        # deve risultare "healthy"; endpoint: http://localhost:8000/mcp
+```
+
+Il server riceve solo `RAG_API_KEY` e l'identità di sviluppo (`MCP_USER_DEPARTMENTS`, `MCP_USER_CLEARANCE`): niente password del database. Le richieste con un header `Host` diverso da localhost vengono rifiutate (protezione DNS rebinding).
+
+**MCP Inspector** (strumento ufficiale di debug):
+
+```bash
+npx -y @modelcontextprotocol/inspector
+```
+
+Aggiungi un server *streamable-http* su `http://localhost:8000/mcp`. In **Settings → Protocol Era** scegli *Modern* per la revisione 2026-07-28 (il predefinito è *Legacy*) e alza il **Request Timeout** a 120000 ms: `chiedi_a_bussola` con un LLM locale su CPU può richiedere più di un minuto.
+
+**Claude Desktop** (trasporto stdio, con l'app chiusa):
+
+```bash
+uv run python scripts/registra_claude_desktop.py --dry-run   # mostra la voce, non scrive
+uv run python scripts/registra_claude_desktop.py             # scrive, con backup del file
+```
+
+Lo script aggiunge solo la voce `bussola` senza toccare il resto della configurazione e non vi scrive chiavi: il server le legge dal `.env` del repository.
+
+**Agente LangChain** (client MCP; servono `mcp-server` e l'LLM configurato):
+
+```bash
+uv run --extra agent python -m bussola.agent "Con che coppia serro un raccordo R-200 con filetto G 1/2 e entro quando va bloccato un lotto non conforme?"
+```
+
+Nei log compare l'elenco dei tool chiamati (atteso: due `cerca_documenti`, uno per parte della domanda).
 
 ---
 
@@ -180,11 +225,17 @@ Il comando per il server MCP verrà aggiunto con la Fase 4.
 - **Segreti solo nel `.env`**, escluso da Git; nel repository c'è solo `.env.example`.
 - **Permessi decisi dalla posizione del file** e salvati come colonne vere (`department`, `confidentiality_level`), non dentro un JSON: così il filtro di permesso è una normale clausola `WHERE` nella stessa query della ricerca vettoriale.
 - **Ingestione idempotente:** checksum SHA-256 per file (invariato → saltato, cambiato → reindicizzato) e ID dei chunk deterministici (`uuid5`). Il file nuovo viene letto prima di cancellare i vecchi chunk: se è illeggibile, l'indice resta alla revisione precedente.
+- **La cartella sorgente è la fonte di verità:** un file cancellato o spostato viene tolto dall'indice nella stessa esecuzione. Senza questa regola, riclassificare un documento da `interno/` a `riservato/` lasciava visibile la vecchia copia con i permessi vecchi. Se la cartella non contiene file validi (percorso sbagliato), la pulizia viene saltata per non svuotare l'indice.
 - **Ingestione eseguita in Docker:** `langchain-postgres` usa psycopg in modalità async, che su Windows non funziona con l'event loop predefinito; nel container Linux il problema non esiste. Il job `ingest` usa la stessa immagine che userà `rag-api` e monta `data/` in sola lettura, così l'immagine non contiene mai documenti.
 - **Documenti di test inclusi apposta:** due documenti riservati (per i test sui permessi), una procedura con due revisioni (`data/revisioni/`, per l'aggiornamento incrementale) e una FAQ che contiene un tentativo di prompt injection (per verificare che Bussola tratti i documenti come dati, non come istruzioni).
 - **Filtro dei permessi nel retrieval, non dopo:** reparto e livello diventano una clausola `WHERE` della stessa query vettoriale. Se si filtrasse dopo, i chunk non autorizzati passerebbero comunque per la memoria del processo e potrebbero finire nel prompt per errore.
-- **Nessuna chiamata all'LLM senza fonti:** se il retrieval non trova documenti autorizzati, l'API risponde con un messaggio fisso. Zero costi e nessuna possibilità di allucinazione nel caso più a rischio.
-- **Documenti trattati come dati non fidati:** il contesto è delimitato da tag `<documento>` e il testo dei chunk non può chiudere il tag; il prompt di sistema ordina di ignorare qualsiasi istruzione presente nei documenti.
+- **Nessun documento all'LLM senza fonti pertinenti:** se il retrieval non trova chunk autorizzati sotto la soglia di distanza, all'LLM arriva solo la domanda, per scegliere l'ufficio da suggerire. La risposta è una frase fissa e l'ufficio è accettato solo se appartiene a un elenco chiuso (altrimenti "il tuo responsabile"): nessuna possibilità di inventare contenuti nel caso più a rischio.
+- **Solo fonti citate:** `/ask` restituisce solo le fonti richiamate con `[n]` nella risposta; una risposta "non ho trovato" non mostra fonti. L'audit registra comunque tutti i chunk passati all'LLM.
+- **Documenti trattati come dati non fidati:** il contesto è delimitato da tag `<documento>` e il testo dei chunk non può aprire né chiudere il tag, in nessuna variante (maiuscole, spazi); il prompt di sistema ordina di ignorare qualsiasi istruzione presente nei documenti. La stessa regola vale nel server MCP.
+- **Minimo privilegio tra i servizi:** ogni container riceve solo le variabili che usa (niente `env_file` con tutto il `.env`): `ingest` non conosce né la chiave dell'API né l'LLM, `mcp-server` non conosce le password del database.
+- **Server MCP sottile e stateless:** traduce le richieste MCP in chiamate REST all'API, dove restano retrieval, permessi e audit. Tool in sola lettura dichiarati con le *annotations*; il testo dei documenti viaggia racchiuso in `<documento>` con un avviso esplicito per il modello che lo riceve.
+- **Agente con un solo tool:** l'agente LangChain usa solo `cerca_documenti` e compone lui la risposta. `chiedi_a_bussola` farebbe lavorare l'LLM due volte (nell'API e nell'agente), oltre i timeout con un modello locale su CPU. `langchain-mcp-adapters` usa ancora la revisione MCP precedente: il server le serve entrambe.
+- **Langflow come client MCP non realizzato, per scelta:** con 16 GB di RAM Langflow, Ollama e l'LLM non stanno comodamente insieme, e la funzione client MCP è già dimostrata da Claude Desktop e dall'agente. Langflow resta il laboratorio della Fase 3.
 - **Identità dagli header solo in sviluppo:** chiunque abbia l'API key può dichiarare reparto e livello. In produzione (Fase 6) l'identità arriverà da un token firmato dell'identity provider (Entra ID o Cognito).
 - **LLM intercambiabile da configurazione** (`init_chat_model` di LangChain). Con Ollama il ragionamento visibile dei modelli "thinking" è disattivato (`reasoning=False`) e il contesto è configurabile con `LLM_NUM_CTX` (4096 token in sviluppo: 6 chunk più il prompt stanno in circa 2.500 token).
 - **Modello locale dimensionato sulla memoria disponibile:** in sviluppo si usa `qwen3:4b-instruct-2507-q4_K_M` perché Langflow, Ollama e Postgres devono stare insieme nel budget di memoria di Docker (circa 7,6 GB su un PC da 16 GB). Con `qwen3:8b` e Langflow acceso il processo del modello veniva terminato per memoria esaurita (`unexpected EOF`): il problema è emerso dai test di regressione ed è stato diagnosticato con i log e `docker stats`. Si usa il tag completo della variante *instruct*: il tag generico `qwen3:4b` punta alla variante *thinking*, che ragiona anche con il ragionamento disattivato. In produzione l'LLM è un servizio cloud e si cambia solo da configurazione.
@@ -212,10 +263,15 @@ bussola-rag/
 │   ├── ingest.py                 # pipeline di ingestione
 │   ├── rag.py                    # retrieval filtrato + generazione con citazioni
 │   ├── api.py                    # FastAPI
-│   └── agent.py                  # agente LangChain che usa i tool MCP (fase 4)
-├── mcp_server/                   # progetto separato, dipendenze proprie
+│   └── agent.py                  # agente LangChain client MCP
+├── mcp_server/                   # server MCP: progetto separato, dipendenze e Dockerfile propri
+│   ├── server.py
+│   └── tests/
+├── scripts/
+│   ├── calibra_soglia.py         # misura le distanze sul golden set e suggerisce la soglia
+│   └── registra_claude_desktop.py
 ├── flows/                        # flussi Langflow esportati in JSON
-├── eval/golden_set.yaml          # domande di valutazione
+├── eval/golden_set.yaml          # domande di valutazione (anche senza risposta)
 └── tests/
 ```
 
