@@ -64,6 +64,9 @@ services:
       RETRIEVAL_K: ${RETRIEVAL_K:-6}
       RETRIEVAL_MAX_DISTANCE: ${RETRIEVAL_MAX_DISTANCE:-}   # vuota = soglia spenta
       RAG_API_KEY: "${RAG_API_KEY:?RAG_API_KEY mancante nel .env}"
+      AUDIT_HMAC_KEY: "${AUDIT_HMAC_KEY:?AUDIT_HMAC_KEY mancante nel .env}"
+      AUDIT_QUESTION_DAYS: ${AUDIT_QUESTION_DAYS:-30}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "127.0.0.1:8080:8080"

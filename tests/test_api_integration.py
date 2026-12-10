@@ -184,3 +184,29 @@ def test_ask_risponde_con_citazioni(client: httpx.Client) -> None:
     body = response.json()
     assert expected in [s["source"] for s in body["sources"]]
     assert re.search(r"\[\d+\]", body["answer"]), body["answer"]
+
+
+# --- audit e feedback (fase 5.4) -----------------------------------------------------------------
+def test_feedback_solo_sulla_propria_domanda(client: httpx.Client) -> None:
+    question, departments, clearance, _ = KNOWN_QUESTIONS[1]
+    headers = user_headers(departments, clearance)
+    response = client.post("/ask", json={"question": question}, headers=headers)
+    assert response.status_code == 200, response.text
+    query_id = response.json()["query_id"]
+    assert isinstance(query_id, int), "audit non registrato: controlla i log di rag-api"
+
+    own = client.post("/feedback", json={"query_id": query_id, "value": 1}, headers=headers)
+    assert own.status_code == 204, own.text
+
+    # un altro utente non può votare (né scoprire) la domanda: stessa risposta di un id inesistente
+    other = {**headers, "X-User-Id": "pytest-altro-utente"}
+    stolen = client.post("/feedback", json={"query_id": query_id, "value": -1}, headers=other)
+    assert stolen.status_code == 404
+
+
+@pytest.mark.parametrize("value", [0, 2, "utile"])
+def test_feedback_valore_non_valido_restituisce_422(client: httpx.Client, value: object) -> None:
+    response = client.post(
+        "/feedback", json={"query_id": 1, "value": value}, headers=user_headers((), "pubblico")
+    )
+    assert response.status_code == 422

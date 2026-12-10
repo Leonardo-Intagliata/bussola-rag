@@ -2,19 +2,31 @@
 """Impostazioni di Bussola, lette solo da variabili d'ambiente (e dal file .env in sviluppo)."""
 
 from functools import lru_cache
-from typing import Any
+from typing import Any, Self
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Ordine crescente di riservatezza: la posizione nella lista è il livello numerico
 # salvato nella colonna confidentiality_level (0 pubblico, 1 interno, 2 riservato).
 CLEARANCE_LEVELS = ["pubblico", "interno", "riservato"]
 
-# Chiave dell'API: niente valori noti (segnaposto del .env.example o vecchi default) e lunghezza
-# minima. Generarla con: python -c "import secrets; print(secrets.token_urlsafe(32))"
+# Segreti (chiave dell'API, segreto dell'audit): niente valori noti (segnaposto del .env.example
+# o vecchi default) e lunghezza minima.
+# Generarli con: python -c "import secrets; print(secrets.token_urlsafe(32))"
 MIN_API_KEY_LENGTH = 32
 WEAK_API_KEYS = {"dev-only", "genera_una_chiave_lunga_casuale"}
+
+
+def _strong_secret(secret: SecretStr | None, name: str) -> str:
+    """Restituisce il segreto o si ferma subito (fail fast) se manca o è debole."""
+    value = secret.get_secret_value().strip() if secret else ""
+    if len(value) < MIN_API_KEY_LENGTH or value in WEAK_API_KEYS:
+        raise ValueError(
+            f"{name} mancante o debole: servono almeno {MIN_API_KEY_LENGTH} caratteri "
+            "casuali, diversi dal segnaposto del .env.example."
+        )
+    return value
 
 
 class Settings(BaseSettings):
@@ -43,6 +55,13 @@ class Settings(BaseSettings):
     rag_api_key: SecretStr | None = None
     log_level: str = "INFO"
 
+    # Audit (query_log). Il segreto pseudonimizza l'utente con HMAC: facoltativo qui perché
+    # l'ingestione non lo usa, l'API lo pretende all'avvio con audit_key().
+    audit_hmac_key: SecretStr | None = None
+    # Dopo quanti giorni si svuota il testo delle domande e si cancella la riga (bussola.audit).
+    audit_question_days: int = Field(default=30, ge=1)
+    audit_retention_days: int = Field(default=180, ge=1)
+
     @field_validator("retrieval_max_distance", mode="before")
     @classmethod
     def _vuota_vuol_dire_spenta(cls, value: Any) -> Any:
@@ -51,15 +70,26 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @model_validator(mode="after")
+    def _retention_coerente(self) -> Self:
+        if self.audit_question_days > self.audit_retention_days:
+            raise ValueError("AUDIT_QUESTION_DAYS non può superare AUDIT_RETENTION_DAYS")
+        return self
+
     def api_key(self) -> str:
         """Restituisce la chiave dell'API o si ferma subito (fail fast) se manca o è debole."""
-        value = self.rag_api_key.get_secret_value().strip() if self.rag_api_key else ""
-        if len(value) < MIN_API_KEY_LENGTH or value in WEAK_API_KEYS:
-            raise ValueError(
-                f"RAG_API_KEY mancante o debole: servono almeno {MIN_API_KEY_LENGTH} caratteri "
-                "casuali, diversi dal segnaposto del .env.example."
-            )
-        return value
+        return _strong_secret(self.rag_api_key, "RAG_API_KEY")
+
+    def audit_key(self) -> bytes:
+        """Segreto per l'HMAC dell'audit: robusto e diverso dalla chiave dell'API.
+
+        Due segreti distinti: chi conosce la chiave dell'API (es. il server MCP) non deve poter
+        ricalcolare gli pseudonimi del registro.
+        """
+        value = _strong_secret(self.audit_hmac_key, "AUDIT_HMAC_KEY")
+        if self.rag_api_key and value == self.rag_api_key.get_secret_value().strip():
+            raise ValueError("AUDIT_HMAC_KEY deve essere diversa da RAG_API_KEY")
+        return value.encode()
 
     @property
     def psycopg_dsn(self) -> str:

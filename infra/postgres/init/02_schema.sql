@@ -11,16 +11,18 @@ CREATE TABLE IF NOT EXISTS documents (
     ingested_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Log di audit: chi ha chiesto cosa e con quali fonti
+-- Log di audit: chi ha chiesto cosa e con quali fonti (mai il testo delle risposte).
+-- Retention: python -m bussola.audit svuota "question" e cancella le righe scadute.
 CREATE TABLE IF NOT EXISTS query_log (
     id            BIGSERIAL PRIMARY KEY,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    user_hash     TEXT NOT NULL,                  -- hash dell'identità, non il nome
+    user_hash     TEXT NOT NULL,                  -- HMAC-SHA256 dell'identità (AUDIT_HMAC_KEY)
+    endpoint      TEXT NOT NULL DEFAULT 'ask',    -- ask | search
     channel       TEXT NOT NULL,                  -- api | mcp | langflow
-    question      TEXT NOT NULL,
+    question      TEXT NOT NULL,                  -- svuotata dopo AUDIT_QUESTION_DAYS
     source_ids    TEXT[] NOT NULL DEFAULT '{}',
     latency_ms    INTEGER,
-    feedback      SMALLINT                        -- 1 / -1 / NULL
+    feedback      SMALLINT CHECK (feedback IN (1, -1))   -- 1 / -1 / NULL, solo su /ask
 );
 
 CREATE INDEX IF NOT EXISTS idx_query_log_created ON query_log (created_at);

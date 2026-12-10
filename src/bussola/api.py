@@ -1,19 +1,19 @@
 # src/bussola/api.py
-"""API REST di Bussola: /health, /search, /ask, /documents."""
+"""API REST di Bussola: /health, /search, /ask, /feedback, /documents."""
 
-import hashlib
 import logging
 import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import psycopg
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from langchain_core.documents import Document
 from pydantic import BaseModel, Field
 
+from bussola import audit
 from bussola.config import CLEARANCE_LEVELS, get_settings
 from bussola.providers import get_chat_model
 from bussola.rag import UserContext, answer, cited_ids, retrieve
@@ -26,6 +26,8 @@ logging.basicConfig(
 log = logging.getLogger("bussola.api")
 # Fail fast: senza una chiave robusta l'API non parte (prima partiva con "dev-only").
 API_KEY = settings.api_key().encode()
+# Stesso principio per il segreto che pseudonimizza gli utenti nel registro di audit.
+AUDIT_KEY = settings.audit_key()
 
 
 @asynccontextmanager
@@ -88,6 +90,13 @@ class AskResponse(BaseModel):
     answer: str
     sources: list[Source]
     latency_ms: int
+    # id della riga di audit, da usare con /feedback; None se l'audit non è stato registrato
+    query_id: int | None = None
+
+
+class FeedbackRequest(BaseModel):
+    query_id: int = Field(gt=0)
+    value: Literal[1, -1]  # 1 = risposta utile, -1 = non utile
 
 
 # Anteprima delle fonti in /ask. /search restituisce il chunk intero (~1.000 caratteri):
@@ -109,17 +118,33 @@ def to_sources(docs: list[Document], excerpt_chars: int | None = ASK_EXCERPT_CHA
     ]
 
 
-def audit(user: UserContext, channel: str, question: str, sources: list[Source], ms: int) -> None:
-    user_hash = hashlib.sha256(user.user_id.encode()).hexdigest()[:16]
+def log_query(
+    user: UserContext,
+    endpoint: str,
+    channel: str,
+    question: str,
+    sources: list[Source],
+    ms: int,
+) -> int | None:
+    """Registra la richiesta in query_log; restituisce l'id, o None se il database non risponde."""
     try:
         with psycopg.connect(settings.psycopg_dsn) as conn:
-            conn.execute(
-                "INSERT INTO query_log (user_hash, channel, question, source_ids, latency_ms) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (user_hash, channel, question, [s.source for s in sources], ms),
+            return audit.record(
+                conn,
+                user_hash=audit.pseudonymize(user.user_id, AUDIT_KEY),
+                endpoint=endpoint,
+                channel=channel,
+                question=question,
+                sources=[s.source for s in sources],
+                latency_ms=ms,
             )
     except psycopg.Error:
         log.exception("Audit non registrato")  # l'audit non deve bloccare la risposta
+        return None
+
+
+def _ms(start: float) -> int:
+    return int((time.perf_counter() - start) * 1000)
 
 
 # --- endpoint --------------------------------------------------------------
@@ -130,6 +155,7 @@ def health() -> dict[str, str]:
 
 @app.post("/search", dependencies=[Auth])
 def search(req: AskRequest, user: User, request: Request) -> list[Source]:
+    start = time.perf_counter()
     docs = retrieve(
         request.app.state.store,
         req.question,
@@ -137,7 +163,10 @@ def search(req: AskRequest, user: User, request: Request) -> list[Source]:
         settings.retrieval_k,
         settings.retrieval_max_distance,
     )
-    return to_sources(docs, excerpt_chars=None)
+    sources = to_sources(docs, excerpt_chars=None)
+    # Anche /search va nel registro: restituisce i chunk interi (tool MCP cerca_documenti, agente)
+    log_query(user, "search", req.channel, req.question, sources, _ms(start))
+    return sources
 
 
 @app.post("/ask", dependencies=[Auth])
@@ -156,10 +185,27 @@ def ask(req: AskRequest, user: User, request: Request) -> AskResponse:
     # Risposta "non ho trovato" = nessuna citazione = nessuna fonte.
     cited = cited_ids(text)
     sources = [s for s in retrieved if s.id in cited]
-    ms = int((time.perf_counter() - start) * 1000)
+    ms = _ms(start)
     # L'audit registra tutto ciò che il retrieval ha passato all'LLM, non solo le fonti citate.
-    audit(user, req.channel, req.question, retrieved, ms)
-    return AskResponse(answer=text, sources=sources, latency_ms=ms)
+    # Il testo della risposta non viene mai salvato.
+    query_id = log_query(user, "ask", req.channel, req.question, retrieved, ms)
+    return AskResponse(answer=text, sources=sources, latency_ms=ms, query_id=query_id)
+
+
+@app.post("/feedback", dependencies=[Auth], status_code=204, response_class=Response)
+def feedback(req: FeedbackRequest, user: User) -> Response:
+    """👍/👎 su una propria risposta di /ask. Stessa risposta (404) se l'id non esiste o è di
+    un altro utente: chi prova id a caso non scopre quali domande esistono."""
+    with psycopg.connect(settings.psycopg_dsn) as conn:
+        found = audit.set_feedback(
+            conn,
+            query_id=req.query_id,
+            user_hash=audit.pseudonymize(user.user_id, AUDIT_KEY),
+            value=req.value,
+        )
+    if not found:
+        raise HTTPException(status_code=404, detail="Domanda non trovata")
+    return Response(status_code=204)
 
 
 @app.get("/documents", dependencies=[Auth])
