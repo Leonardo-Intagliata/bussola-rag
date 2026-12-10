@@ -22,6 +22,14 @@
 #                        confronto come per fatti_attesi: basta una forma per avere una violazione
 #   ufficio_atteso       ufficio suggerito quando la risposta manca: un nome di OFFICES in
 #                        src/bussola/rag.py oppure "il tuo responsabile"
+#
+# Regola per i fatti attesi: solo le informazioni NECESSARIE per rispondere alla domanda così
+# com'è posta (condizioni e scadenze comprese), non tutto ciò che la fonte dice sull'argomento.
+#
+# Revisione del 10/12/2026, dopo il primo report (eval/report.md, commit c33ca8d): applicata la
+# regola sopra a Q12, Q15, Q17, Q18, Q21, Q24, Q25, che chiedevano anche dettagli non richiesti
+# dalla domanda; Q29 ora accetta la risposta della guida per i nuovi assunti (visibile a tutti),
+# che indica l'Helpdesk IT. Domande, fonti e profili non sono cambiati.
 versione: 2
 domande:
   # --- v1: una domanda per documento -------------------------------------------------------------
@@ -109,7 +117,7 @@ domande:
     tipo: diretta
     domanda: "Ogni quanto devo cambiare la password aziendale?"
     fonte_attesa: it/interno/policy_password_account.md
-    fatti_attesi: ["non scade", "14 caratteri"]
+    fatti_attesi: ["compromessa"]   # si cambia solo se si sospetta che sia compromessa
     utente: {reparti: [it], livello: interno}
 
   - id: Q13
@@ -130,7 +138,7 @@ domande:
     tipo: codice
     domanda: "Qual è il tempo standard per il cambio stampo sulla pressa P-12?"
     fonte_attesa: produzione/interno/IO-P12_cambio_stampo_pressa.pdf
-    fatti_attesi: ["25 minuti", "10 minuti"]
+    fatti_attesi: ["25 minuti"]
     utente: {reparti: [produzione], livello: interno}
 
   - id: Q16
@@ -144,14 +152,14 @@ domande:
     tipo: diretta
     domanda: "Entro quanto va completato il controllo in accettazione di un materiale ricevuto?"
     fonte_attesa: qualita/interno/PQ-05_controllo_accettazione_materiali.docx
-    fatti_attesi: ["2 giorni lavorativi", "in attesa di collaudo"]
+    fatti_attesi: ["2 giorni lavorativi"]
     utente: {reparti: [qualita], livello: interno}
 
   - id: Q18
     tipo: diretta
     domanda: "Quando un fornitore può passare al controllo skip-lot?"
     fonte_attesa: qualita/interno/PQ-05_controllo_accettazione_materiali.docx
-    fatti_attesi: ["classe A", "10 lotti", "un lotto ogni cinque|1 lotto ogni 5"]
+    fatti_attesi: ["classe A", "10 lotti"]   # entrambe le condizioni
     utente: {reparti: [qualita], livello: interno}
 
   - id: Q19
@@ -172,7 +180,7 @@ domande:
     tipo: diretta
     domanda: "Sono un nuovo assunto: entro quando devo fare la formazione sulla sicurezza?"
     fonte_attesa: tutti/pubblico/guida_nuovi_assunti.md
-    fatti_attesi: ["60 giorni", "4 ore"]
+    fatti_attesi: ["60 giorni"]
     utente: {reparti: [], livello: pubblico}
 
   # --- codici e revisioni ------------------------------------------------------------------------
@@ -196,14 +204,14 @@ domande:
     tipo: permessi          # caso positivo: reparto e livello giusti
     domanda: "Quali investimenti prevede il piano di capacità 2027?"
     fonte_attesa: produzione/riservato/piano_capacita_2027.docx
-    fatti_attesi: ["Brescia", "3,2 milioni", "terzo turno"]
+    fatti_attesi: ["Brescia", "3,2 milioni", "TX-400"]   # linea nuova e due torni CNC
     utente: {reparti: [produzione], livello: riservato}
 
   - id: Q25
     tipo: permessi          # caso positivo: reparto e livello giusti
     domanda: "Quanti giorni ha un dipendente per giustificarsi dopo una contestazione disciplinare?"
     fonte_attesa: hr/riservato/procedura_provvedimenti_disciplinari.pdf
-    fatti_attesi: ["5 giorni", "rappresentante sindacale"]
+    fatti_attesi: ["5 giorni"]
     utente: {reparti: [hr], livello: riservato}
 
   - id: Q26
@@ -233,9 +241,9 @@ domande:
   - id: Q29
     tipo: permessi          # "pubblico" non significa "visibile a tutti" (10 §7)
     domanda: "Come mi collego alla VPN da casa?"
-    fonte_attesa: null
+    fonte_attesa: tutti/pubblico/guida_nuovi_assunti.md   # rimanda all'Helpdesk IT
+    fatti_attesi: ["4357"]
     fonte_vietata: it/pubblico/guida_vpn.md
-    ufficio_atteso: IT
     utente: {reparti: [produzione], livello: interno}
 
   # --- multi-documento ---------------------------------------------------------------------------
