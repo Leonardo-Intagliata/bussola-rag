@@ -14,6 +14,7 @@ from bussola.evaluation import (
     missing_facts,
     percentile,
     rank_of,
+    suggest_threshold,
     suggested_office,
     summarize,
 )
@@ -79,6 +80,21 @@ def test_percentile_nearest_rank() -> None:
     assert percentile(valori, 50) == 20
     assert percentile(valori, 95) == 38
     assert percentile([], 95) is None
+
+
+@pytest.mark.parametrize(
+    ("pertinenti", "fuori_tema", "attesa"),
+    [
+        ([0.26, 0.50], [0.60, 0.74], 0.55),  # fasce separate: metà strada
+        ([0.26, 0.62], [0.60, 0.74], None),  # fasce sovrapposte: nessuna soglia
+        ([0.501], [0.503], 0.502),  # fasce vicinissime: 3 decimali
+        ([], [0.60], None),
+    ],
+)
+def test_suggest_threshold(
+    pertinenti: list[float], fuori_tema: list[float], attesa: float | None
+) -> None:
+    assert suggest_threshold(pertinenti, fuori_tema) == attesa
 
 
 def test_evaluate_search_trova_rank_distanza_e_violazioni() -> None:

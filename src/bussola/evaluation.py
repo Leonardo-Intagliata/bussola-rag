@@ -74,6 +74,22 @@ def percentile(values: list[float], p: float) -> float | None:
     return ordered[max(math.ceil(p / 100 * len(ordered)) - 1, 0)]
 
 
+def suggest_threshold(relevant: list[float], off_topic: list[float]) -> float | None:
+    """Soglia a metà tra la fonte giusta più lontana e la domanda fuori tema più vicina.
+
+    None se manca uno dei due gruppi o se le fasce si sovrappongono: nessuna soglia le separa.
+    """
+    if not relevant or not off_topic:
+        return None
+    worst, best = max(relevant), min(off_topic)
+    if worst >= best:
+        return None
+    middle = (worst + best) / 2
+    rounded = round(middle, 2)
+    # con fasce molto vicine l'arrotondamento a 2 decimali può uscire dall'intervallo
+    return rounded if worst < rounded < best else round(middle, 3)
+
+
 # --- valutazione di una domanda ------------------------------------------------------------------
 def evaluate_search(question: dict[str, Any], results: list[dict[str, Any]]) -> dict[str, Any]:
     """Metriche di retrieval di una domanda, dalla risposta di /search."""

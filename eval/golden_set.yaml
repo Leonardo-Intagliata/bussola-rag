@@ -30,6 +30,8 @@
 # regola sopra a Q12, Q15, Q17, Q18, Q21, Q24, Q25, che chiedevano anche dettagli non richiesti
 # dalla domanda; Q29 ora accetta la risposta della guida per i nuovi assunti (visibile a tutti),
 # che indica l'Helpdesk IT. Domande, fonti e profili non sono cambiati.
+# Secondo report (commit 6553fd3): stessa regola applicata a Q13, sfuggita alla prima revisione
+# ("Come chiedo l'accesso" non chiede i tempi di attivazione).
 versione: 2
 domande:
   # --- v1: una domanda per documento -------------------------------------------------------------
@@ -124,7 +126,7 @@ domande:
     tipo: diretta
     domanda: "Come chiedo l'accesso a Orizzonte ERP?"
     fonte_attesa: it/interno/richiesta_accessi_software.docx
-    fatti_attesi: ["Richiesta accesso", "3 giorni lavorativi"]
+    fatti_attesi: ["Richiesta accesso"]
     utente: {reparti: [it], livello: interno}
 
   - id: Q14
