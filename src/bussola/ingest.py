@@ -5,7 +5,10 @@ Regole:
 - la posizione del file decide i permessi: <reparto>/<riservatezza>/<file>;
 - idempotente: checksum SHA-256 per file; file invariato -> saltato, file cambiato -> i vecchi
   chunk vengono cancellati e il documento reindicizzato. Rilanciare non crea duplicati;
-- ID dei chunk deterministici (uuid5 a partire dal doc_id), utili per debug e citazioni.
+- ID dei chunk deterministici (uuid5 a partire dal doc_id), utili per debug e citazioni;
+- la cartella indicata con --path è la fonte di verità: un file cancellato o spostato (es. da
+  interno/ a riservato/) viene tolto dall'indice, altrimenti la vecchia copia resterebbe
+  visibile con i permessi vecchi.
 """
 
 import argparse
@@ -13,6 +16,7 @@ import hashlib
 import logging
 import uuid
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 
 import psycopg
@@ -43,6 +47,25 @@ def parse_permissions(rel: Path) -> tuple[str, str]:
     if department not in DEPARTMENTS or confidentiality not in CLEARANCE_LEVELS:
         raise ValueError(f"Reparto o riservatezza sconosciuti: {rel}")
     return department, confidentiality
+
+
+def stale_paths(indexed: Iterable[str], present: set[str]) -> list[str]:
+    """Percorsi indicizzati che non esistono più nella cartella sorgente."""
+    return sorted(p for p in indexed if p not in present)
+
+
+def purge_missing(conn: psycopg.Connection, settings: Settings, present: set[str]) -> int:
+    """Toglie dall'indice (chunk + registro) i documenti non più presenti. Una sola transazione."""
+    rows = conn.execute("SELECT doc_id, source_path FROM documents").fetchall()
+    doc_ids = {source_path: str(doc_id) for doc_id, source_path in rows}
+    stale = stale_paths(doc_ids, present)
+    for path in stale:
+        # Nome di tabella dalla configurazione, mai dall'utente: f-string accettabile.
+        conn.execute(f"DELETE FROM {settings.vector_table} WHERE doc_id = %s", (doc_ids[path],))
+        conn.execute("DELETE FROM documents WHERE doc_id = %s", (doc_ids[path],))
+        log.warning("Rimosso dall'indice (file cancellato o spostato): %s", path)
+    conn.commit()
+    return len(stale)
 
 
 def load_and_split(
@@ -78,6 +101,8 @@ def ingest(root: Path, settings: Settings) -> Counter[str]:
     files = sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in LOADERS)
     log.info("Trovati %d file in %s", len(files), root)
     stats: Counter[str] = Counter()
+    # file con un percorso valido: restano nell'indice anche se oggi la lettura fallisce
+    present: set[str] = set()
 
     with psycopg.connect(settings.psycopg_dsn) as conn:
         for path in files:
@@ -88,6 +113,7 @@ def ingest(root: Path, settings: Settings) -> Counter[str]:
                 log.warning("Salto %s: %s", rel, exc)
                 stats["saltati"] += 1
                 continue
+            present.add(rel.as_posix())
 
             checksum = sha256(path)
             row = conn.execute(
@@ -142,11 +168,18 @@ def ingest(root: Path, settings: Settings) -> Counter[str]:
             stats["aggiornati" if row else "nuovi"] += 1
             log.info("Indicizzato %s: %d chunk", rel, len(chunks))
 
+        if present:
+            stats["rimossi"] = purge_missing(conn, settings, present)
+        else:
+            # cartella sbagliata o montaggio fallito: non svuotiamo l'indice "per errore"
+            log.warning("Nessun file valido in %s: pulizia dell'indice saltata", root)
+
     log.info(
-        "Riepilogo: nuovi=%d aggiornati=%d invariati=%d saltati=%d errori=%d",
+        "Riepilogo: nuovi=%d aggiornati=%d invariati=%d rimossi=%d saltati=%d errori=%d",
         stats["nuovi"],
         stats["aggiornati"],
         stats["invariati"],
+        stats["rimossi"],
         stats["saltati"],
         stats["errori"],
     )

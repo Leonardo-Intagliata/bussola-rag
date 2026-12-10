@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from bussola.ingest import load_and_split, parse_permissions
+from bussola.ingest import load_and_split, parse_permissions, stale_paths
 
 DOC_ID = "6f1c2a9e-1d2b-4c3d-9e8f-0a1b2c3d4e5f"
 
@@ -60,3 +60,20 @@ def test_id_deterministici(tmp_path: Path) -> None:
     assert primo == secondo  # stesso documento -> stessi ID: nessun duplicato
     assert len(set(primo)) == len(primo)
     assert primo[0] == str(uuid.uuid5(uuid.UUID(DOC_ID), "0"))
+
+
+def test_file_spostato_o_cancellato_va_rimosso() -> None:
+    indicizzati = [
+        "produzione/interno/piano.docx",  # spostato in riservato/: la vecchia copia va tolta
+        "qualita/interno/PQ-08.pdf",
+        "it/pubblico/vecchia_guida.md",  # cancellato
+    ]
+    presenti = {"produzione/riservato/piano.docx", "qualita/interno/PQ-08.pdf"}
+    assert stale_paths(indicizzati, presenti) == [
+        "it/pubblico/vecchia_guida.md",
+        "produzione/interno/piano.docx",
+    ]
+
+
+def test_nessun_file_sparito_nessuna_rimozione() -> None:
+    assert stale_paths(["qualita/interno/PQ-08.pdf"], {"qualita/interno/PQ-08.pdf"}) == []
