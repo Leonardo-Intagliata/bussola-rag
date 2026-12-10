@@ -99,3 +99,9 @@ def test_nessun_documento_nessun_contenuto_all_llm() -> None:
     assert testo == f"{NOT_FOUND_SENTENCE}\nPuoi rivolgerti a: {DEFAULT_OFFICE}."
     assert len(llm.calls) == 1
     assert "<documento" not in " ".join(str(m.content) for m in llm.calls[0])
+
+
+def test_risposta_vuota_trattata_come_non_trovato() -> None:
+    llm = FakeLLM("   ", "IT")
+    testo = answer(llm, "Come configuro la VPN?", [doc()])  # type: ignore[arg-type]
+    assert testo == f"{NOT_FOUND_SENTENCE}\nPuoi rivolgerti a: IT."
