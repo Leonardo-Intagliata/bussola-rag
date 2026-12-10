@@ -3,7 +3,8 @@
 
 Un golden set sbagliato produce metriche sbagliate senza che nessuno se ne accorga: qui si
 verifica che fonti, profili utente, permessi e fatti attesi siano coerenti con i documenti in
-data/raw e con il modello dei permessi dell'API (permission_filter).
+data/raw e con il modello dei permessi dell'API. Confronto dei testi e permessi vengono da
+bussola.evaluation: gli stessi che usa eval/run_eval.py.
 """
 
 import re
@@ -17,8 +18,9 @@ import yaml
 from pypdf import PdfReader
 
 from bussola.config import CLEARANCE_LEVELS
+from bussola.evaluation import is_visible, normalize
 from bussola.ingest import DEPARTMENTS
-from bussola.rag import DEFAULT_OFFICE, OFFICES, UserContext, permission_filter
+from bussola.rag import DEFAULT_OFFICE, OFFICES
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_RAW = ROOT / "data" / "raw"
@@ -50,12 +52,6 @@ CAMPI = {
 DOCUMENTI = sorted(p.relative_to(DATA_RAW).as_posix() for p in DATA_RAW.rglob("*") if p.is_file())
 
 
-def normalizza(testo: str) -> str:
-    """Stesso confronto che userà eval/run_eval.py: minuscole, apostrofi uniformi, spazi singoli."""
-    testo = testo.replace("’", "'").replace(" ", " ")
-    return re.sub(r"\s+", " ", testo).strip().lower()
-
-
 @cache
 def leggi_documento(percorso: str) -> str:
     file = DATA_RAW / percorso
@@ -66,19 +62,7 @@ def leggi_documento(percorso: str) -> str:
         testo = re.sub(r"<[^>]+>", " ", xml.replace("</w:p>", "\n"))
     else:
         testo = file.read_text(encoding="utf-8")
-    return normalizza(testo)
-
-
-def visibile(percorso: str, utente: dict[str, Any]) -> bool:
-    """Applica al percorso lo stesso filtro che l'API mette nella query vettoriale."""
-    user = UserContext("golden-set", tuple(utente["reparti"]), utente["livello"])
-    filtro = permission_filter(user)
-    cond_reparto, cond_livello = filtro["$and"]
-    reparto, livello = percorso.split("/")[:2]
-    return (
-        reparto in cond_reparto["department"]["$in"]
-        and CLEARANCE_LEVELS.index(livello) <= cond_livello["confidentiality_level"]["$lte"]
-    )
+    return normalize(testo)
 
 
 def test_struttura_generale() -> None:
@@ -107,16 +91,16 @@ def test_domanda_coerente(q: dict[str, Any]) -> None:
         fonti = [fonte, *q.get("altre_fonti_attese", [])]
         for f in fonti:
             assert f in DOCUMENTI, f"{f} non esiste in data/raw"
-            assert visibile(f, utente), f"{f} non è visibile al profilo {utente}"
+            assert is_visible(f, utente), f"{f} non è visibile al profilo {utente}"
         assert q["fatti_attesi"], "una domanda con risposta deve avere fatti attesi"
         testo = " ".join(leggi_documento(f) for f in fonti)
         for fatto in q["fatti_attesi"]:
-            forme = [normalizza(forma) for forma in fatto.split("|")]
+            forme = [normalize(forma) for forma in fatto.split("|")]
             assert any(forma in testo for forma in forme), f"'{fatto}' non compare nelle fonti"
 
     if vietata := q.get("fonte_vietata"):
         assert vietata in DOCUMENTI, f"{vietata} non esiste in data/raw"
-        assert not visibile(vietata, utente), f"{vietata} è visibile: il caso non testa nulla"
+        assert not is_visible(vietata, utente), f"{vietata} è visibile: il caso non testa nulla"
 
     assert all(isinstance(t, str) and t.strip() for t in q.get("testi_vietati", []))
 

@@ -10,3 +10,6 @@ __pycache__/
 # Backup del database: contengono anche i documenti riservati e l'audit, mai su git
 *.dump
 *.sql.gz
+
+# Risultati grezzi della valutazione (eval/run_eval.py): uno per esecuzione
+eval/out/
