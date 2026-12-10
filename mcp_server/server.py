@@ -154,9 +154,7 @@ def _riferimento(fonte: dict[str, Any]) -> str:
 # --- tool -------------------------------------------------------------------
 # structured_output=False: il risultato è testo per l'LLM; senza, l'SDK lo duplicherebbe
 # anche in structured_content ({"result": ...}), raddoppiando il payload.
-@mcp.tool(
-    title="Cerca nei documenti aziendali", annotations=SOLO_LETTURA, structured_output=False
-)
+@mcp.tool(title="Cerca nei documenti aziendali", annotations=SOLO_LETTURA, structured_output=False)
 async def cerca_documenti(
     query: Annotated[
         str,
