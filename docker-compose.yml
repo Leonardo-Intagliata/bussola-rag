@@ -38,11 +38,24 @@ services:
   rag-api:
     build: .
     restart: unless-stopped
-    env_file: .env
+    # Niente env_file: solo le variabili che servono (minimo privilegio, come mcp-server).
+    # Non riceve le password di Langflow. I default coincidono con quelli di config.py.
     environment:
-      # sovrascrivono i valori "da host" del .env con i nomi della rete Compose
+      # nomi della rete Compose al posto dei valori "da host" del .env
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       OLLAMA_BASE_URL: http://ollama:11434
+      VECTOR_TABLE: ${VECTOR_TABLE:-rag_chunks}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+      LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}
+      LLM_MODEL: ${LLM_MODEL:-claude-sonnet-5-5}
+      LLM_NUM_CTX: ${LLM_NUM_CTX:-4096}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      RETRIEVAL_K: ${RETRIEVAL_K:-6}
+      RETRIEVAL_MAX_DISTANCE: ${RETRIEVAL_MAX_DISTANCE:-}   # vuota = soglia spenta
+      RAG_API_KEY: "${RAG_API_KEY:?RAG_API_KEY mancante nel .env}"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -96,8 +109,9 @@ services:
       LANGFLOW_CORS_ALLOW_CREDENTIALS: "True"
       # il codice dei componenti viene eseguito sul server: solo gli admin possono scriverlo
       LANGFLOW_CUSTOM_COMPONENT_ADMIN_ONLY: "True"
-      # Protezione SSRF attiva: Langflow può raggiungere solo questi servizi della rete Compose
-      # (nella Fase 4 si aggiungerà mcp-server). Non autorizzare host.docker.internal (= il tuo PC).
+      # Protezione SSRF attiva: Langflow può raggiungere solo questi servizi della rete Compose.
+      # mcp-server va aggiunto solo se si usa Langflow come client MCP (Flusso C, facoltativo).
+      # Non autorizzare host.docker.internal (= il tuo PC).
       LANGFLOW_SSRF_ALLOWED_HOSTS: ollama,postgres
     ports:
       - "127.0.0.1:7860:7860"
@@ -110,10 +124,15 @@ services:
   ingest:
     build: .
     profiles: ["tools"]           # non parte con "up", solo con "run"
-    env_file: .env
+    # Solo database ed embedding: l'ingestione non usa né l'LLM né la chiave dell'API.
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       OLLAMA_BASE_URL: http://ollama:11434
+      VECTOR_TABLE: ${VECTOR_TABLE:-rag_chunks}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
       - ./data:/app/data:ro
     command: ["python", "-m", "bussola.ingest", "--path", "/app/data/raw"]
