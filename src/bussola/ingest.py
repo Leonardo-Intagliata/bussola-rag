@@ -130,7 +130,7 @@ def ingest(root: Path, settings: Settings, force: bool = False) -> Counter[str]:
     if not root.is_dir():
         raise SystemExit(f"Cartella non trovata: {root}")
 
-    store = get_store(settings)
+    store = get_store(settings, create_if_missing=True)
     files = sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in LOADERS)
     log.info("Trovati %d file in %s", len(files), root)
     stats: Counter[str] = Counter()
