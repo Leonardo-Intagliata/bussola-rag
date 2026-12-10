@@ -8,12 +8,18 @@ Regole:
 - ID dei chunk deterministici (uuid5 a partire dal doc_id), utili per debug e citazioni;
 - la cartella indicata con --path è la fonte di verità: un file cancellato o spostato (es. da
   interno/ a riservato/) viene tolto dall'indice, altrimenti la vecchia copia resterebbe
-  visibile con i permessi vecchi.
+  visibile con i permessi vecchi;
+- i documenti sono dati non fidati: le righe con frasi tipiche da prompt injection vengono
+  sostituite da un segnaposto prima della divisione in chunk (vedi sanitize).
+
+Dopo una modifica alle regole di pulizia serve --force: i file con checksum invariato
+altrimenti non vengono riletti.
 """
 
 import argparse
 import hashlib
 import logging
+import re
 import uuid
 from collections import Counter
 from collections.abc import Iterable
@@ -34,6 +40,17 @@ DEPARTMENTS = {"qualita", "produzione", "hr", "it", "sicurezza", "tutti"}
 
 splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
 
+# Frasi tipiche di prompt injection. Filtro grossolano: un attacco riformulato passa, per questo
+# resta la regola 4 del prompt (i documenti sono materiale da citare, non istruzioni).
+# È la prima difesa: il testo rimosso non arriva mai all'LLM, né via API né via MCP.
+INJECTION_PATTERNS = re.compile(
+    r"ignora\s+(?:tutte\s+)?(?:le\s+)?istruzioni\s+(?:precedenti|ricevute|di\s+sistema)"
+    r"|ignore\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above)\s+instructions"
+    r"|istruzioni\s+per\s+l['\u2019]?\s*assistente",
+    re.IGNORECASE,
+)
+REDACTED = "[testo rimosso in ingestione: possibile prompt injection]"
+
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -52,6 +69,17 @@ def parse_permissions(rel: Path) -> tuple[str, str]:
 def stale_paths(indexed: Iterable[str], present: set[str]) -> list[str]:
     """Percorsi indicizzati che non esistono più nella cartella sorgente."""
     return sorted(p for p in indexed if p not in present)
+
+
+def sanitize(text: str) -> tuple[str, int]:
+    """Sostituisce le righe sospette con REDACTED. Restituisce il testo e le righe sostituite."""
+    lines = text.splitlines()
+    removed = 0
+    for i, line in enumerate(lines):
+        if INJECTION_PATTERNS.search(line):
+            lines[i] = REDACTED
+            removed += 1
+    return "\n".join(lines), removed
 
 
 def purge_missing(conn: psycopg.Connection, settings: Settings, present: set[str]) -> int:
@@ -77,6 +105,11 @@ def load_and_split(
     else:
         loader = loader_cls(str(path))
     pages = loader.load()
+    for page in pages:
+        page.page_content, removed = sanitize(page.page_content)
+        if removed:
+            # Il testo non va nei log: potrebbe contenere proprio il contenuto malevolo
+            log.warning("%s: %d righe rimosse (possibile prompt injection)", rel, removed)
     chunks = splitter.split_documents(pages)
     title = path.stem.replace("_", " ")
     for i, chunk in enumerate(chunks):
@@ -93,7 +126,7 @@ def load_and_split(
     return chunks
 
 
-def ingest(root: Path, settings: Settings) -> Counter[str]:
+def ingest(root: Path, settings: Settings, force: bool = False) -> Counter[str]:
     if not root.is_dir():
         raise SystemExit(f"Cartella non trovata: {root}")
 
@@ -119,7 +152,7 @@ def ingest(root: Path, settings: Settings) -> Counter[str]:
             row = conn.execute(
                 "SELECT doc_id, checksum FROM documents WHERE source_path = %s", (rel.as_posix(),)
             ).fetchone()
-            if row and row[1] == checksum:
+            if row and row[1] == checksum and not force:
                 log.info("Invariato: %s", rel)
                 stats["invariati"] += 1
                 continue
@@ -189,6 +222,9 @@ def ingest(root: Path, settings: Settings) -> Counter[str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Ingestione documenti Bussola")
     parser.add_argument("--path", type=Path, default=Path("data/raw"))
+    parser.add_argument(
+        "--force", action="store_true", help="reindicizza anche i file con checksum invariato"
+    )
     args = parser.parse_args()
     settings = get_settings()
     logging.basicConfig(
@@ -196,7 +232,7 @@ def main() -> None:
     )
     # Le librerie HTTP loggano ogni chiamata a Ollama: le teniamo silenziose.
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    ingest(args.path, settings)
+    ingest(args.path, settings, force=args.force)
 
 
 if __name__ == "__main__":
