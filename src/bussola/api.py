@@ -1,3 +1,4 @@
+# src/bussola/api.py
 """API REST di Bussola: /health, /search, /ask, /documents."""
 
 import hashlib
@@ -23,6 +24,8 @@ logging.basicConfig(
     level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s"
 )
 log = logging.getLogger("bussola.api")
+# Fail fast: senza una chiave robusta l'API non parte (prima partiva con "dev-only").
+API_KEY = settings.api_key().encode()
 
 
 @asynccontextmanager
@@ -43,8 +46,9 @@ app = FastAPI(title="Bussola API", version="0.1.0", lifespan=lifespan)
 
 # --- sicurezza -------------------------------------------------------------
 def require_api_key(x_api_key: Annotated[str | None, Header()] = None) -> None:
-    # header mancante o errato -> 401 (non 422): è un problema di autenticazione
-    if x_api_key is None or not secrets.compare_digest(x_api_key, settings.rag_api_key):
+    # header mancante o errato -> 401 (non 422): è un problema di autenticazione.
+    # Confronto tra bytes: con una str non ASCII compare_digest solleverebbe TypeError (500).
+    if x_api_key is None or not secrets.compare_digest(x_api_key.encode(), API_KEY):
         raise HTTPException(status_code=401, detail="API key non valida")
 
 
@@ -86,14 +90,19 @@ class AskResponse(BaseModel):
     latency_ms: int
 
 
-def to_sources(docs: list[Document]) -> list[Source]:
+# Anteprima delle fonti in /ask. /search restituisce il chunk intero (~1.000 caratteri):
+# chi lo usa (tool MCP cerca_documenti, agente) deve poter leggere la risposta, non solo l'inizio.
+ASK_EXCERPT_CHARS = 300
+
+
+def to_sources(docs: list[Document], excerpt_chars: int | None = ASK_EXCERPT_CHARS) -> list[Source]:
     return [
         Source(
             id=i,
             title=d.metadata["title"],
             source=d.metadata["source"],
             page=d.metadata.get("page"),
-            excerpt=d.page_content[:300],
+            excerpt=d.page_content[:excerpt_chars],
             distance=d.metadata.get("distance"),
         )
         for i, d in enumerate(docs, start=1)
@@ -128,7 +137,7 @@ def search(req: AskRequest, user: User, request: Request) -> list[Source]:
         settings.retrieval_k,
         settings.retrieval_max_distance,
     )
-    return to_sources(docs)
+    return to_sources(docs, excerpt_chars=None)
 
 
 @app.post("/ask", dependencies=[Auth])

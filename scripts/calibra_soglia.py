@@ -80,7 +80,7 @@ def main() -> None:
     senza_risposta: list[tuple[str, float]] = []  # (id, distanza del primo risultato)
 
     with httpx.Client(
-        base_url=args.api_url, headers={"X-API-Key": settings.rag_api_key}, timeout=60
+        base_url=args.api_url, headers={"X-API-Key": settings.api_key()}, timeout=60
     ) as client:
         log.info("%-5s %-9s %s", "id", "distanza", "esito")
         for q in golden["domande"]:

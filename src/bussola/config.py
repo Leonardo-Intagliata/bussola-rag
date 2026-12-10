@@ -2,12 +2,19 @@
 """Impostazioni di Bussola, lette solo da variabili d'ambiente (e dal file .env in sviluppo)."""
 
 from functools import lru_cache
+from typing import Any
 
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Ordine crescente di riservatezza: la posizione nella lista è il livello numerico
 # salvato nella colonna confidentiality_level (0 pubblico, 1 interno, 2 riservato).
 CLEARANCE_LEVELS = ["pubblico", "interno", "riservato"]
+
+# Chiave dell'API: niente valori noti (segnaposto del .env.example o vecchi default) e lunghezza
+# minima. Generarla con: python -c "import secrets; print(secrets.token_urlsafe(32))"
+MIN_API_KEY_LENGTH = 32
+WEAK_API_KEYS = {"dev-only", "genera_una_chiave_lunga_casuale"}
 
 
 class Settings(BaseSettings):
@@ -31,8 +38,28 @@ class Settings(BaseSettings):
     # None = soglia spenta. Il valore si sceglie con scripts/calibra_soglia.py, non a occhio.
     retrieval_max_distance: float | None = None
 
-    rag_api_key: str = "dev-only"
+    # Facoltativa qui perché l'ingestione non la usa (minimo privilegio); l'API la pretende
+    # all'avvio con api_key(). SecretStr la nasconde da log e repr.
+    rag_api_key: SecretStr | None = None
     log_level: str = "INFO"
+
+    @field_validator("retrieval_max_distance", mode="before")
+    @classmethod
+    def _vuota_vuol_dire_spenta(cls, value: Any) -> Any:
+        # Docker Compose passa "" quando la variabile non è nel .env: equivale a "nessuna soglia"
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    def api_key(self) -> str:
+        """Restituisce la chiave dell'API o si ferma subito (fail fast) se manca o è debole."""
+        value = self.rag_api_key.get_secret_value().strip() if self.rag_api_key else ""
+        if len(value) < MIN_API_KEY_LENGTH or value in WEAK_API_KEYS:
+            raise ValueError(
+                f"RAG_API_KEY mancante o debole: servono almeno {MIN_API_KEY_LENGTH} caratteri "
+                "casuali, diversi dal segnaposto del .env.example."
+            )
+        return value
 
     @property
     def psycopg_dsn(self) -> str:

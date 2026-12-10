@@ -80,7 +80,7 @@ def client() -> Iterator[httpx.Client]:
         httpx.get(f"{API_URL}/health", timeout=3).raise_for_status()
     except httpx.HTTPError:
         pytest.skip("rag-api non raggiungibile su localhost:8080 (docker compose up -d rag-api)")
-    headers = {"X-API-Key": get_settings().rag_api_key}
+    headers = {"X-API-Key": get_settings().api_key()}
     with httpx.Client(base_url=API_URL, headers=headers, timeout=180) as c:
         yield c
 
@@ -147,6 +147,25 @@ def test_api_key_errata_restituisce_401(client: httpx.Client) -> None:
         "/search", json={"question": "prova"}, headers={"X-API-Key": "sbagliata"}
     )
     assert response.status_code == 401
+
+
+def test_api_key_non_ascii_restituisce_401_non_500(client: httpx.Client) -> None:
+    response = client.post(
+        "/search",
+        json={"question": "prova"},
+        headers={"X-API-Key": "chiave-sbagliata-è".encode()},
+    )
+    assert response.status_code == 401
+
+
+def test_search_restituisce_il_chunk_intero(client: httpx.Client) -> None:
+    """Il tool MCP cerca_documenti deve ricevere testo sufficiente, non le prime 300 lettere."""
+    question, departments, clearance, _ = KNOWN_QUESTIONS[0]
+    response = client.post(
+        "/search", json={"question": question}, headers=user_headers(departments, clearance)
+    )
+    assert response.status_code == 200, response.text
+    assert max(len(s["excerpt"]) for s in response.json()) > 300
 
 
 def test_livello_non_valido_restituisce_400(client: httpx.Client) -> None:
