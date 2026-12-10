@@ -1,5 +1,6 @@
 # 🧭 Bussola — Assistente documentale RAG per Meridiana Componenti
 
+[![CI](https://github.com/Leonardo-Intagliata/bussola-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/Leonardo-Intagliata/bussola-rag/actions/workflows/ci.yml)
 > Progetto semi-reale a scopo formativo e di portfolio. *Meridiana Componenti S.p.A.* è un'azienda **fittizia**; architettura, stack e processi sono invece quelli usati in progetti aziendali reali.
 > Versioni e servizi verificati a **dicembre 2026**.
 
@@ -78,7 +79,7 @@ flowchart LR
 Prerequisiti: Docker Desktop (backend WSL2) o Docker Engine con Compose v2, Git, [uv](https://docs.astral.sh/uv/), Python 3.12. Su Windows i comandi vanno lanciati in **Git Bash**.
 
 ```bash
-git clone <url-del-repo> bussola-rag && cd bussola-rag
+git clone https://github.com/Leonardo-Intagliata/bussola-rag.git && cd bussola-rag
 cp .env.example .env            # poi genera e inserisci password e chiavi
 uv sync                         # crea .venv con le versioni fissate in uv.lock
 
