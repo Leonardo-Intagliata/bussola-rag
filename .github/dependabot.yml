@@ -1,0 +1,9 @@
+# .github/dependabot.yml
+# Una volta al mese propone una pull request se esce una nuova versione delle action usate
+# in .github/workflows (checkout, setup-uv). Le dipendenze Python restano gestite con uv.lock.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

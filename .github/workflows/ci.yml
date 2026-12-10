@@ -1,0 +1,84 @@
+# .github/workflows/ci.yml
+# CI di Bussola: lint e test unitari, senza Docker né servizi esterni.
+# I test di integrazione (marker "integration") richiedono lo stack in Docker: restano locali.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # avvio manuale dalla scheda Actions
+
+# Minimo privilegio: il token del workflow può solo leggere il codice.
+permissions:
+  contents: read
+
+# Un nuovo push sullo stesso branch annulla la run precedente ancora in corso.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON: "3.12" # come .python-version; vale anche per mcp_server/
+  FORCE_COLOR: "1"
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-suffix: lint
+      # Solo il gruppo dev (ruff incluso): niente LangChain, quindi pochi secondi.
+      # La versione di ruff è quella di uv.lock, la stessa usata in locale.
+      - name: Installa ruff
+        run: uv sync --locked --only-group dev
+      - name: ruff check
+        run: uv run --no-sync ruff check .
+      - name: ruff format --check
+        run: uv run --no-sync ruff format --check .
+
+  test-api:
+    name: Test API e RAG
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-suffix: api
+      # --locked: fallisce se uv.lock non è allineato a pyproject.toml.
+      # --extra agent: così girano anche i test dell'agente invece di essere saltati.
+      - name: Installa le dipendenze
+        run: uv sync --locked --extra agent
+      - name: pytest (senza integrazione)
+        run: uv run --no-sync pytest -q -m "not integration"
+
+  test-mcp:
+    name: Test server MCP
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: mcp_server
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-suffix: mcp
+      - name: Installa le dipendenze
+        run: uv sync --locked
+      - name: pytest
+        run: uv run --no-sync pytest -q
