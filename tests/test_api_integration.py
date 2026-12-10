@@ -210,3 +210,13 @@ def test_feedback_valore_non_valido_restituisce_422(client: httpx.Client, value:
         "/feedback", json={"query_id": 1, "value": value}, headers=user_headers((), "pubblico")
     )
     assert response.status_code == 422
+
+
+def test_feedback_senza_identita_restituisce_401(client: httpx.Client) -> None:
+    """Gli anonimi condividono lo stesso pseudonimo: niente feedback senza X-User-Id."""
+    response = client.post(
+        "/feedback",
+        json={"query_id": 1, "value": 1},
+        headers={"X-User-Departments": "", "X-User-Clearance": "pubblico"},
+    )
+    assert response.status_code == 401

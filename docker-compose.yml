@@ -10,6 +10,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
       LANGFLOW_DB_PASSWORD: ${LANGFLOW_DB_PASSWORD}   # usata da 03_langflow.sh
+      # ruoli con il minimo privilegio, creati da 05_ruoli.sh (POSTGRES_USER resta l'amministratore)
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?API_DB_PASSWORD mancante nel .env}
+      INGEST_DB_PASSWORD: ${INGEST_DB_PASSWORD:?INGEST_DB_PASSWORD mancante nel .env}
+      AUDIT_DB_PASSWORD: ${AUDIT_DB_PASSWORD:?AUDIT_DB_PASSWORD mancante nel .env}
     ports:
       # 5433 sull'host: la 5432 è occupata dal PostgreSQL locale (pgAdmin)
       - "127.0.0.1:5433:5432"
@@ -50,8 +54,9 @@ services:
     # Niente env_file: solo le variabili che servono (minimo privilegio, come mcp-server).
     # Non riceve le password di Langflow. I default coincidono con quelli di config.py.
     environment:
-      # nomi della rete Compose al posto dei valori "da host" del .env
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      # nomi della rete Compose al posto dei valori "da host" del .env.
+      # Ruolo bussola_api: legge indice e documenti, scrive l'audit senza poterne leggere le domande
+      DATABASE_URL: postgresql+psycopg://bussola_api:${API_DB_PASSWORD:?API_DB_PASSWORD mancante nel .env}@postgres:5432/${POSTGRES_DB}
       OLLAMA_BASE_URL: http://ollama:11434
       VECTOR_TABLE: ${VECTOR_TABLE:-rag_chunks}
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
@@ -137,8 +142,9 @@ services:
     build: .
     profiles: ["tools"]           # non parte con "up", solo con "run"
     # Solo database ed embedding: l'ingestione non usa né l'LLM né la chiave dell'API.
+    # Ruolo bussola_ingest: scrive indice e registro dei documenti, non vede l'audit.
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      DATABASE_URL: postgresql+psycopg://bussola_ingest:${INGEST_DB_PASSWORD:?INGEST_DB_PASSWORD mancante nel .env}@postgres:5432/${POSTGRES_DB}
       OLLAMA_BASE_URL: http://ollama:11434
       VECTOR_TABLE: ${VECTOR_TABLE:-rag_chunks}
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
@@ -152,6 +158,21 @@ services:
       postgres:
         condition: service_healthy
       ollama:
+        condition: service_healthy
+
+  audit-job:
+    build: .
+    profiles: ["tools"]           # job: docker compose run --rm audit-job
+    # Conservazione del registro di audit (bussola.audit). Ruolo bussola_audit: l'unico che può
+    # cancellare da query_log; non legge né l'indice né gli pseudonimi degli utenti.
+    environment:
+      DATABASE_URL: postgresql+psycopg://bussola_audit:${AUDIT_DB_PASSWORD:?AUDIT_DB_PASSWORD mancante nel .env}@postgres:5432/${POSTGRES_DB}
+      AUDIT_QUESTION_DAYS: ${AUDIT_QUESTION_DAYS:-30}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    command: ["python", "-m", "bussola.audit"]
+    depends_on:
+      postgres:
         condition: service_healthy
 
 volumes:

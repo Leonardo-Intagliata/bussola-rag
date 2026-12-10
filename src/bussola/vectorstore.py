@@ -28,9 +28,21 @@ def _table_exists(settings: Settings) -> bool:
         return row is not None and row[0] is not None
 
 
-def get_store(settings: Settings) -> PGVectorStore:
+def get_store(settings: Settings, *, create_if_missing: bool = False) -> PGVectorStore:
+    """Vector store sulla tabella dell'indice.
+
+    Solo l'ingestione può crearla (create_if_missing=True, ruolo bussola_ingest). L'API ha un
+    ruolo senza permesso CREATE: se la tabella manca si ferma con un messaggio chiaro invece di
+    un "permission denied for schema public".
+    """
+    exists = _table_exists(settings)
+    if not exists and not create_if_missing:
+        raise RuntimeError(
+            f"La tabella {settings.vector_table} non esiste: esegui prima l'ingestione "
+            "(docker compose run --rm ingest), poi riavvia il servizio."
+        )
     engine = PGEngine.from_connection_string(url=settings.database_url)
-    if not _table_exists(settings):
+    if not exists:
         log.info("Creo la tabella vettoriale %s", settings.vector_table)
         engine.init_vectorstore_table(
             table_name=settings.vector_table,

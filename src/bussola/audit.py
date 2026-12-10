@@ -8,9 +8,9 @@
 - Non si salva mai il testo delle risposte. Il testo delle domande ha una scadenza (purge).
 - Il feedback 👍/👎 si registra solo sulle proprie domande a /ask, entro FEEDBACK_MAX_DAYS.
 
-Pulizia periodica: è un job separato e non un compito dell'API, che in 5.5 avrà un ruolo del
-database senza permessi di cancellazione.
-    docker compose run --rm rag-api python -m bussola.audit
+Pulizia periodica: è un job separato e non un compito dell'API. Gira con il ruolo del database
+bussola_audit, l'unico che può cancellare da query_log (infra/postgres/init/05_ruoli.sh).
+    docker compose run --rm audit-job
 """
 
 import hashlib

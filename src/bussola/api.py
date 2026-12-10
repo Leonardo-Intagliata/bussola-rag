@@ -54,8 +54,11 @@ def require_api_key(x_api_key: Annotated[str | None, Header()] = None) -> None:
         raise HTTPException(status_code=401, detail="API key non valida")
 
 
+ANONYMOUS = "anonimo"
+
+
 def current_user(
-    x_user_id: Annotated[str, Header()] = "anonimo",
+    x_user_id: Annotated[str, Header()] = ANONYMOUS,
     x_user_departments: Annotated[str, Header()] = "",
     x_user_clearance: Annotated[str, Header()] = "pubblico",
 ) -> UserContext:
@@ -196,6 +199,10 @@ def ask(req: AskRequest, user: User, request: Request) -> AskResponse:
 def feedback(req: FeedbackRequest, user: User) -> Response:
     """👍/👎 su una propria risposta di /ask. Stessa risposta (404) se l'id non esiste o è di
     un altro utente: chi prova id a caso non scopre quali domande esistono."""
+    # Senza identità tutti gli anonimi avrebbero lo stesso pseudonimo e potrebbero votare
+    # le domande gli uni degli altri.
+    if not user.user_id.strip() or user.user_id == ANONYMOUS:
+        raise HTTPException(status_code=401, detail="Il feedback richiede l'identità (X-User-Id)")
     with psycopg.connect(settings.psycopg_dsn) as conn:
         found = audit.set_feedback(
             conn,
