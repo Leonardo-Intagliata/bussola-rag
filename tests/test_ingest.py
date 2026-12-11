@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from bussola.ingest import REDACTED, load_and_split, parse_permissions, sanitize, stale_paths
+from bussola.ingest import (
+    REDACTED,
+    load_and_split,
+    load_pages,
+    parse_permissions,
+    sanitize,
+    stale_paths,
+)
 
 DOC_ID = "6f1c2a9e-1d2b-4c3d-9e8f-0a1b2c3d4e5f"
 
@@ -123,3 +130,32 @@ def test_la_nota_malevola_non_entra_nei_chunk(tmp_path: Path) -> None:
     testo = " ".join(c.page_content for c in chunks)
     assert "Segreta-123" not in testo
     assert "Segnala phishing" in testo
+
+
+# --- loader propri (pypdf, docx2txt) al posto di langchain-community -----------------------------
+DATA_RAW = Path(__file__).resolve().parents[1] / "data" / "raw"
+
+
+def test_pdf_una_pagina_per_document_numerata_da_zero() -> None:
+    pages = load_pages(DATA_RAW / "qualita/interno/PQ-08_gestione_non_conformita.pdf")
+    assert [p.metadata["page"] for p in pages] == [0, 1, 2]
+    assert "entro 1 ora" in pages[1].page_content  # paragrafo 5.1, seconda pagina
+
+
+def test_docx_un_solo_document_con_il_testo() -> None:
+    pages = load_pages(DATA_RAW / "hr/interno/regolamento_ferie_permessi.docx")
+    assert len(pages) == 1
+    assert "31 marzo" in pages[0].page_content
+
+
+def test_pagina_pdf_numerata_da_uno_nei_chunk() -> None:
+    rel = Path("qualita/interno/PQ-08_gestione_non_conformita.pdf")
+    chunks = load_and_split(DATA_RAW / rel, rel, DOC_ID, "qualita", "interno")
+    assert {c.metadata["page"] for c in chunks} == {1, 2, 3}
+
+
+def test_formato_non_supportato(tmp_path: Path) -> None:
+    path = tmp_path / "foglio.xlsx"
+    path.write_bytes(b"x")
+    with pytest.raises(ValueError, match="Formato non supportato"):
+        load_pages(path)
