@@ -1,8 +1,10 @@
 # mcp_server/Dockerfile
-FROM python:3.12-slim
+# Versioni fissate, le stesse del Dockerfile di rag-api (aggiornamenti via Dependabot)
+FROM ghcr.io/astral-sh/uv:0.13.14 AS uv
+FROM python:3.12.16-slim
 
-# uv dall'immagine ufficiale (come nel Dockerfile di rag-api)
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+# uv dall'immagine ufficiale, dallo stadio "uv" qui sopra
+COPY --from=uv /uv /uvx /bin/
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \

@@ -1,8 +1,11 @@
 # Dockerfile — immagine di rag-api (Fase 2) e del job ingest (Fase 1)
-FROM python:3.12-slim
+# Versioni fissate (Fase 5.8): le stesse provate dal report di valutazione di riferimento.
+# Gli aggiornamenti li propone Dependabot con una pull request (.github/dependabot.yml).
+FROM ghcr.io/astral-sh/uv:0.13.14 AS uv
+FROM python:3.12.16-slim
 
-# uv dall'immagine ufficiale (in un progetto maturo fissa una versione precisa al posto di "latest")
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+# uv dall'immagine ufficiale, dallo stadio "uv" qui sopra (così Dependabot vede la versione)
+COPY --from=uv /uv /uvx /bin/
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
