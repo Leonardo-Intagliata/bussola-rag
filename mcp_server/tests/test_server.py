@@ -209,3 +209,12 @@ def test_settings_rifiuta_api_key_vuota_e_livello_non_valido() -> None:
         server.Settings(_env_file=None, rag_api_key="   ")
     with pytest.raises(ValidationError):
         server.Settings(_env_file=None, rag_api_key="x", mcp_user_clearance="riservata")
+
+
+@pytest.mark.parametrize("code", [429, 503])
+def test_limiti_dell_api_messaggio_con_attesa(code: int) -> None:
+    request = httpx.Request("POST", "http://rag-api:8080/ask")
+    response = httpx.Response(code, headers={"Retry-After": "12"}, request=request)
+    errore = httpx.HTTPStatusError("limite", request=request, response=response)
+    messaggio = server._messaggio_errore("/ask", errore)
+    assert str(code) in messaggio and "12 secondi" in messaggio
