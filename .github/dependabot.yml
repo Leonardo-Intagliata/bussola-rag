@@ -1,9 +1,26 @@
 # .github/dependabot.yml
-# Una volta al mese propone una pull request se esce una nuova versione delle action usate
-# in .github/workflows (checkout, setup-uv). Le dipendenze Python restano gestite con uv.lock.
+# Una volta al mese Dependabot propone una pull request se esce una nuova versione di:
+# - action usate in .github/workflows (checkout, setup-uv);
+# - immagini nei Dockerfile (python, uv) e nel docker-compose.yml (ollama, pgvector).
+# Le versioni sono fissate apposta. La CI non costruisce le immagini né usa Ollama: prima del
+# merge di un aggiornamento di immagini va lanciato in locale `uv run python eval/run_eval.py`.
+# Le dipendenze Python restano gestite con uv.lock.
 version: 2
 updates:
   - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+  - package-ecosystem: docker
+    directories: ["/", "/mcp_server"]
+    schedule:
+      interval: monthly
+    ignore:
+      # Python 3.12: solo aggiornamenti patch (3.12.x). Il passaggio a 3.13+ è una scelta da
+      # fare a mano (requires-python in pyproject.toml), non un aggiornamento automatico.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: monthly

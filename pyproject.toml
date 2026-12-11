@@ -8,7 +8,6 @@ requires-python = ">=3.12,<3.14"
 dependencies = [
     "langchain>=1.0,<2",
     "langchain-core>=1.0,<2",
-    "langchain-community",
     "langchain-text-splitters",
     "langchain-postgres",
     "langchain-ollama",

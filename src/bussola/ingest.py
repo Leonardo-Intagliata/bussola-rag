@@ -25,17 +25,18 @@ from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 
+import docx2txt
 import psycopg
-from langchain_community.document_loaders import Docx2txtLoader, PyPDFLoader, TextLoader
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from pypdf import PdfReader
 
 from bussola.config import CLEARANCE_LEVELS, Settings, get_settings
 from bussola.vectorstore import get_store
 
 log = logging.getLogger("bussola.ingest")
 
-LOADERS = {".pdf": PyPDFLoader, ".docx": Docx2txtLoader, ".md": TextLoader, ".txt": TextLoader}
+SUPPORTED_SUFFIXES = {".pdf", ".docx", ".md", ".txt"}
 DEPARTMENTS = {"qualita", "produzione", "hr", "it", "sicurezza", "tutti"}
 
 splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
@@ -96,15 +97,31 @@ def purge_missing(conn: psycopg.Connection, settings: Settings, present: set[str
     return len(stale)
 
 
+def load_pages(path: Path) -> list[Document]:
+    """Testo del file: un Document per pagina nei PDF (page da 0), uno solo per DOCX e testo.
+
+    Loader nostri con pypdf e docx2txt al posto di quelli di langchain-community, che non
+    riceve più correzioni: stesso testo, una dipendenza (e molte transitive) in meno.
+    """
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        reader = PdfReader(path)
+        # .strip() come PyPDFLoader: stesso testo per pagina del loader precedente
+        return [
+            Document(page_content=(page.extract_text() or "").strip(), metadata={"page": number})
+            for number, page in enumerate(reader.pages)
+        ]
+    if suffix == ".docx":
+        return [Document(page_content=docx2txt.process(str(path)) or "")]
+    if suffix in {".md", ".txt"}:
+        return [Document(page_content=path.read_text(encoding="utf-8"))]
+    raise ValueError(f"Formato non supportato: {path.name}")
+
+
 def load_and_split(
     path: Path, rel: Path, doc_id: str, department: str, conf: str
 ) -> list[Document]:
-    loader_cls = LOADERS[path.suffix.lower()]
-    if loader_cls is TextLoader:
-        loader = TextLoader(str(path), encoding="utf-8")
-    else:
-        loader = loader_cls(str(path))
-    pages = loader.load()
+    pages = load_pages(path)
     for page in pages:
         page.page_content, removed = sanitize(page.page_content)
         if removed:
@@ -131,7 +148,9 @@ def ingest(root: Path, settings: Settings, force: bool = False) -> Counter[str]:
         raise SystemExit(f"Cartella non trovata: {root}")
 
     store = get_store(settings, create_if_missing=True)
-    files = sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in LOADERS)
+    files = sorted(
+        p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES
+    )
     log.info("Trovati %d file in %s", len(files), root)
     stats: Counter[str] = Counter()
     # file con un percorso valido: restano nell'indice anche se oggi la lettura fallisce

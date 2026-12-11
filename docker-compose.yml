@@ -3,7 +3,9 @@ name: bussola
 
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    # Versioni fissate (Fase 5.8): "pg17" seguirebbe ogni nuova versione di pgvector.
+    # pgvector 0.8.7 su PostgreSQL 17 (Debian 12 bookworm), come nel report di riferimento.
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -27,7 +29,9 @@ services:
       retries: 10
 
   ollama:
-    image: ollama/ollama
+    # Versione fissata: con "latest" una nuova release di llama.cpp può cambiare memoria e
+    # comportamento (Fase 5.3). Aggiornamenti via Dependabot, provati con eval/run_eval.py.
+    image: ollama/ollama:0.40.16
     restart: unless-stopped
     # Docker su un PC da 16 GB ha ~7,6 GB. Il 10/12/2026 il kernel ha ucciso llama-server per
     # memoria esaurita (OOM) a ogni valutazione completa: la cache dei prompt in RAM di llama.cpp
