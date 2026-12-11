@@ -118,6 +118,12 @@ def _messaggio_errore(path: str, exc: httpx.HTTPError) -> str:
         log.warning("API %s ha risposto %s", path, code)
         if code == 401:
             return "Bussola API ha rifiutato la chiave (401): controlla RAG_API_KEY."
+        if code in (429, 503):
+            attesa = exc.response.headers.get("Retry-After", "qualche")
+            return (
+                f"Bussola API è occupata o ha ricevuto troppe richieste ({code}): "
+                f"riprova tra {attesa} secondi, senza ripetere subito la stessa chiamata."
+            )
         return f"Bussola API ha risposto con errore {code}."
     log.error("API %s non raggiungibile: %s", path, exc)
     return "Bussola API non è raggiungibile in questo momento."

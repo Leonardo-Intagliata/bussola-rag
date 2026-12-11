@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     audit_question_days: int = Field(default=30, ge=1)
     audit_retention_days: int = Field(default=180, ge=1)
 
+    # Limiti di rag-api (ratelimit.py): richieste per utente al minuto, domande elaborate insieme
+    # (l'LLM su CPU ne gestisce una alla volta) e dimensione massima del corpo della richiesta.
+    rate_limit_ask_per_minute: int = Field(default=10, ge=1)
+    rate_limit_other_per_minute: int = Field(default=60, ge=1)  # /search, /feedback, /documents
+    ask_max_concurrent: int = Field(default=2, ge=1)
+    max_body_bytes: int = Field(default=16_384, ge=1_024)
+
     @field_validator("retrieval_max_distance", mode="before")
     @classmethod
     def _vuota_vuol_dire_spenta(cls, value: Any) -> Any:
