@@ -1,7 +1,7 @@
 # pyproject.toml
 [project]
 name = "bussola"
-version = "0.1.0"
+version = "0.5.0"
 description = "Assistente documentale RAG interno di Meridiana Componenti (progetto formativo)"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"

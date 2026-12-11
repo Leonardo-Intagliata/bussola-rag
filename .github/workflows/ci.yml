@@ -1,6 +1,7 @@
 # .github/workflows/ci.yml
-# CI di Bussola: lint e test unitari, senza Docker né servizi esterni.
-# I test di integrazione (marker "integration") richiedono lo stack in Docker: restano locali.
+# CI di Bussola: lint, test unitari e build delle immagini Docker, senza servizi esterni.
+# I test di integrazione (marker "integration") e la valutazione (eval/run_eval.py) richiedono
+# lo stack in Docker con l'LLM: restano locali.
 name: CI
 
 on:
@@ -82,3 +83,33 @@ jobs:
         run: uv sync --locked
       - name: pytest
         run: uv run --no-sync pytest -q
+
+  docker-build:
+    name: Build immagini Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Docker è già installato sui runner ubuntu-latest. Le immagini restano sul runner:
+      # nessun push su un registry, quindi non serve nessun permesso o segreto in più.
+      - name: Build rag-api (stesso Dockerfile di ingest e audit-job)
+        run: docker build --pull -t bussola-rag-api:ci .
+      - name: Build mcp-server
+        run: docker build --pull -t bussola-mcp:ci mcp_server
+      # Controlli veloci sulle immagini: versioni fissate, utente non root, dipendenze importabili.
+      # Non si importano i moduli di Bussola: leggono la configurazione all'avvio e qui non c'è .env.
+      - name: Controlla l'immagine di rag-api
+        run: |
+          docker run --rm bussola-rag-api:ci python --version
+          docker run --rm bussola-rag-api:ci uv --version
+          test "$(docker run --rm bussola-rag-api:ci id -u)" = "10001"
+          docker run --rm bussola-rag-api:ci python -c "import fastapi, uvicorn, psycopg, pypdf, docx2txt, yaml, langchain, langchain_postgres, langchain_ollama, langchain_anthropic, bussola; print('import ok')"
+      - name: Controlla l'immagine di mcp-server
+        run: |
+          docker run --rm bussola-mcp:ci python --version
+          test "$(docker run --rm bussola-mcp:ci id -u)" = "10001"
+          docker run --rm bussola-mcp:ci python -c "import mcp, httpx, pydantic_settings; print('import ok')"
+      - name: Dimensione delle immagini
+        run: docker image ls --format "{{.Repository}}:{{.Tag}} {{.Size}}" | grep ":ci"
