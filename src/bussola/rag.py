@@ -106,11 +106,11 @@ def retrieve(
 ) -> list[Document]:
     scored = store.similarity_search_with_score(question, k=k, filter=permission_filter(user))
     docs = filter_by_distance(scored, max_distance)
+    # Niente id dell'utente nei log (dato personale): l'audit lo registra pseudonimizzato
     log.debug(
-        "Recuperati %d chunk su %d per user=%s (soglia=%s, distanze=%s)",
+        "Recuperati %d chunk su %d (soglia=%s, distanze=%s)",
         len(docs),
         len(scored),
-        user.user_id,
         max_distance,
         [round(d, 3) for _, d in scored],
     )

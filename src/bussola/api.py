@@ -1,5 +1,5 @@
 # src/bussola/api.py
-"""API REST di Bussola: /health, /search, /ask, /feedback, /documents."""
+"""API REST di Bussola: /health, /search, /ask, /feedback, /documents, /metrics."""
 
 import logging
 import math
@@ -16,15 +16,14 @@ from pydantic import BaseModel, Field
 
 from bussola import audit
 from bussola.config import CLEARANCE_LEVELS, get_settings
+from bussola.observability import RequestLogMiddleware, RequestMetrics, configure_logging
 from bussola.providers import get_chat_model
 from bussola.rag import UserContext, answer, cited_ids, retrieve
 from bussola.ratelimit import BodySizeLimitMiddleware, ConcurrencyLimit, SlidingWindowLimiter
 from bussola.vectorstore import get_store
 
 settings = get_settings()
-logging.basicConfig(
-    level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s"
-)
+configure_logging(settings.log_level, settings.log_format)
 log = logging.getLogger("bussola.api")
 # Fail fast: senza una chiave robusta l'API non parte (prima partiva con "dev-only").
 API_KEY = settings.api_key().encode()
@@ -48,6 +47,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Bussola API", version="0.1.0", lifespan=lifespan)
 # Primo controllo, prima ancora della chiave: un corpo enorme non arriva nemmeno a FastAPI
 app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_bytes)
+# Aggiunto per ultimo = il più esterno: registra anche i 413 qui sopra e gli errori non gestiti
+metrics = RequestMetrics()
+app.add_middleware(RequestLogMiddleware, metrics=metrics)
 
 ask_limiter = SlidingWindowLimiter(settings.rate_limit_ask_per_minute)
 other_limiter = SlidingWindowLimiter(settings.rate_limit_other_per_minute)
@@ -258,6 +260,16 @@ def feedback(req: FeedbackRequest, user: User) -> Response:
     if not found:
         raise HTTPException(status_code=404, detail="Domanda non trovata")
     return Response(status_code=204)
+
+
+@app.get("/metrics", dependencies=[Auth, OtherLimit])
+async def metrics_endpoint() -> dict[str, Any]:
+    """Conteggi per endpoint e stato e latenza p50/p95 dall'avvio (nessun dato personale).
+
+    async: gira nello stesso ciclo di eventi del middleware che aggiorna i contatori,
+    quindi non serve un lock.
+    """
+    return metrics.snapshot()
 
 
 @app.get("/documents", dependencies=[Auth, OtherLimit])
