@@ -22,18 +22,20 @@ Bussola è un assistente che risponde in linguaggio naturale alle domande dei di
 | **2 — RAG + API** | `/search` e `/ask` con citazioni e permessi | ✅ Completata |
 | **3 — Langflow** | Prototipo visuale e confronto dei parametri | ✅ Completata |
 | **4 — MCP** | Server MCP + uso da Claude e da un agente LangChain | ✅ Completata |
-| **5 — Qualità** | Valutazione (golden set), osservabilità, hardening | ⏳ Prossima |
-| **6 — Cloud** | Deploy di staging su Azure **oppure** AWS | — |
+| **5 — Qualità** | Valutazione (golden set), osservabilità, hardening | ✅ Completata |
+| **6 — Cloud** | Deploy di staging su Azure **oppure** AWS | ⏳ Prossima |
 
 **Risultato della Fase 0:** ambiente di sviluppo riproducibile con PostgreSQL 17 + pgvector e Ollama (`bge-m3`, 1024 dimensioni) in Docker Compose, con healthcheck, porte esposte solo su localhost, segreti fuori dal repository e dipendenze Python bloccate con `uv.lock`.
 
 **Risultato della Fase 1:** pipeline di ingestione idempotente. 20 documenti sintetici (PDF, DOCX, Markdown) vengono divisi in chunk, trasformati in embedding locali (`bge-m3`, 1024 dimensioni) e salvati in PostgreSQL + pgvector. I permessi (reparto e riservatezza) derivano dalla posizione del file e sono salvati come colonne filtrabili. Il checksum SHA-256 e gli ID deterministici evitano i duplicati, e una revisione aggiornata di una procedura sostituisce quella vecchia senza lasciare testo superato nell'indice.
 
-**Risultato della Fase 2:** API REST (FastAPI) con `/search`, `/ask` e `/documents`. Il filtro dei permessi (reparto e livello di riservatezza) è applicato *dentro* la query vettoriale di pgvector, quindi i chunk non autorizzati non lasciano mai il database. Le risposte citano le fonti con `[n]` (titolo, percorso e pagina); se non ci sono documenti pertinenti l'LLM non viene chiamato. L'audit su `query_log` registra l'utente pseudonimizzato (hash SHA-256), il canale, le fonti e la latenza. L'LLM si sceglie da configurazione: in sviluppo un modello locale con Ollama, a costo zero (oggi `qwen3:4b-instruct-2507-q4_K_M`; la Fase 2 è stata sviluppata con `qwen3:8b`). **40 test automatici** (13 unit test e 27 di integrazione contro l'API in Docker) verificano che le domande note trovino la fonte giusta e che, su 4 profili utente × 5 domande, nessuno veda fonti fuori dal proprio perimetro; un test di controllo dimostra che il documento riservato esiste ed è visibile solo a chi ne ha diritto.
+**Risultato della Fase 2:** API REST (FastAPI) con `/search`, `/ask` e `/documents`. Il filtro dei permessi (reparto e livello di riservatezza) è applicato *dentro* la query vettoriale di pgvector, quindi i chunk non autorizzati non lasciano mai il database. Le risposte citano le fonti con `[n]` (titolo, percorso e pagina); se non ci sono documenti pertinenti l'LLM non viene chiamato. L'audit su `query_log` registra l'utente pseudonimizzato (hash SHA-256; dalla Fase 5 HMAC con chiave segreta), il canale, le fonti e la latenza. L'LLM si sceglie da configurazione: in sviluppo un modello locale con Ollama, a costo zero (oggi `qwen3:4b-instruct-2507-q4_K_M`; la Fase 2 è stata sviluppata con `qwen3:8b`). **40 test automatici** (13 unit test e 27 di integrazione contro l'API in Docker) verificano che le domande note trovino la fonte giusta e che, su 4 profili utente × 5 domande, nessuno veda fonti fuori dal proprio perimetro; un test di controllo dimostra che il documento riservato esiste ed è visibile solo a chi ne ha diritto.
 
 **Risultato della Fase 3:** laboratorio visuale in Langflow 1.13 (versione scelta perché fino alla 1.12.8 ci sono due CVE critiche) con login obbligatorio, CORS limitato a localhost, protezione SSRF attiva con allowlist dei soli servizi necessari (`ollama`, `postgres`) e un database dedicato `bussola_lab`, senza alcun accesso all'indice di produzione. Su un golden set di 10 domande ho confrontato tre configurazioni di chunking (500, 1000 e 1500 caratteri): la fonte giusta è sempre al primo posto (hit@4 10/10, MRR 1,00), ma con i chunk grandi il contesto passato all'LLM contiene più rumore, quindi resta 1000/150. Nel prompt lab ho iterato quattro versioni del prompt di sistema: citazioni corrette, nessun ufficio inventato e una prompt injection respinta, dopo aver verificato che la nota malevola arrivava davvero al modello (il primo test passava per caso). La versione finale è stata portata nel codice e verificata con i test di regressione. Risultati, limiti e problemi risolti sono in [`flows/README.md`](flows/README.md).
 
-**Risultato della Fase 4:** Bussola è un **server MCP** in sola lettura (MCP Python SDK 2.x, Streamable HTTP *stateless*) con due tool (`cerca_documenti`, `chiedi_a_bussola`), una resource (`bussola://documenti`) e un prompt (`riassunto_procedura`). Il server è un adattatore sottile sopra l'API: retrieval, permessi e audit restano in un solo posto. Verificato in MCP Inspector sia con la revisione del protocollo **2026-07-28** (nessun handshake né sessione: header `MCP-Protocol-Version` su ogni richiesta) sia con quella precedente, e usato da **Claude Desktop** (stdio) e da un **agente LangChain** (`src/bussola/agent.py`) che diventa a sua volta client MCP e compone risposte da più ricerche. Durante la fase ho reso le risposte più affidabili: vengono mostrate solo le fonti effettivamente citate; l'ufficio a cui rivolgersi quando manca la risposta è scelto da una chiamata separata che vede solo la domanda (prima il modello da 4B si lasciava influenzare dal reparto dei documenti); una **soglia di distanza calibrata sui dati** (0,55: sul golden set le fonti giuste stanno sotto 0,50, le domande senza risposta sopra 0,60) evita che le domande fuori perimetro arrivino all'LLM con documenti non pertinenti. Una revisione di sicurezza ha corretto quattro problemi: un file spostato da `interno/` a `riservato/` restava visibile con i vecchi permessi (ora l'ingestione toglie dall'indice i file spostati o cancellati), l'API partiva con una chiave di default, il filtro anti-injection non copriva le varianti del tag `<documento>` e i container ricevevano tutto il `.env` (ora solo le variabili che servono). Ogni correzione ha un test che dimostra il problema.
+**Risultato della Fase 4:** Bussola è un **server MCP** in sola lettura (MCP Python SDK 2.x, Streamable HTTP *stateless*) con due tool (`cerca_documenti`, `chiedi_a_bussola`), una resource (`bussola://documenti`) e un prompt (`riassunto_procedura`). Il server è un adattatore sottile sopra l'API: retrieval, permessi e audit restano in un solo posto. Verificato in MCP Inspector sia con la revisione del protocollo **2026-07-28** (nessun handshake né sessione: header `MCP-Protocol-Version` su ogni richiesta) sia con quella precedente, e usato da **Claude Desktop** (stdio) e da un **agente LangChain** (`src/bussola/agent.py`) che diventa a sua volta client MCP e compone risposte da più ricerche. Durante la fase ho reso le risposte più affidabili: vengono mostrate solo le fonti effettivamente citate; l'ufficio a cui rivolgersi quando manca la risposta è scelto da una chiamata separata che vede solo la domanda (prima il modello da 4B si lasciava influenzare dal reparto dei documenti); una **soglia di distanza calibrata sui dati** (0,55: sul golden set le fonti giuste stanno sotto 0,50, le domande senza risposta sopra 0,60; ricalibrata a 0,56 nella Fase 5) evita che le domande fuori perimetro arrivino all'LLM con documenti non pertinenti. Una revisione di sicurezza ha corretto quattro problemi: un file spostato da `interno/` a `riservato/` restava visibile con i vecchi permessi (ora l'ingestione toglie dall'indice i file spostati o cancellati), l'API partiva con una chiave di default, il filtro anti-injection non copriva le varianti del tag `<documento>` e i container ricevevano tutto il `.env` (ora solo le variabili che servono). Ogni correzione ha un test che dimostra il problema.
+
+**Risultato della Fase 5:** Bussola è misurata, protetta e osservabile. Un **golden set di 40 domande** (dirette, con codici, revisioni, multi-documento, permessi, prompt injection, senza risposta e fuori tema) alimenta `eval/run_eval.py`, che scrive [`eval/report.md`](eval/report.md): **0 violazioni dei permessi**, fonte giusta tra i primi 6 risultati in 30 domande su 30 (MRR 0,96), 35 risposte su 40 corrette in tutti i controlli; le 5 incomplete sono dettagli omessi dal modello locale da 4B, non informazioni inventate. La valutazione ha fatto emergere due problemi reali: una domanda faceva uscire una password da un documento "avvelenato" (ora le righe sospette vengono rimosse in ingestione e il prompt vieta di riportare credenziali) e Ollama veniva terminato per memoria esaurita a metà valutazione (la cache dei prompt di llama.cpp riservava 8 GiB in una VM da 7,6 GB: disattivata, la memoria resta stabile a 4,75 GiB). La soglia di distanza è stata ricalibrata sui dati (0,56). L'audit pseudonimizza gli utenti con **HMAC** e una chiave segreta, svuota il testo delle domande dopo 30 giorni, cancella le righe dopo 180 e raccoglie il feedback 👍/👎 solo sulle proprie risposte. Ogni servizio usa un **ruolo PostgreSQL con il minimo privilegio**, verificato da 17 test (compreso il fatto che Langflow non può più collegarsi al database di Bussola). L'API ha limiti per utente (429), sulle risposte in parallelo (503) e sulla dimensione delle richieste (413), log JSON con request id, `/metrics` e query SQL di monitoraggio. Il repository è su GitHub con CI (lint, test, build delle immagini) e Dependabot; le immagini Docker hanno versioni fissate e `langchain-community` è stato sostituito da loader propri (9 pacchetti in meno). La ricerca ibrida per i codici, facoltativa, non è stata fatta perché il report non mostra il problema: le 6 domande con codici trovano la fonte al primo posto.
 
 ---
 
@@ -51,6 +53,7 @@ flowchart LR
         O -.embedding.-> API
         MCP[mcp-server<br/>MCP Python SDK 2.x] -->|HTTP + API key| API
         LF[Langflow<br/>laboratorio] --> PG
+        AJ[audit-job<br/>conservazione audit] --> PG
     end
     LLM[(LLM<br/>Claude API / Ollama<br/>Foundry / Bedrock)]
     API --> LLM
@@ -63,18 +66,19 @@ flowchart LR
 
 | Servizio | Porta locale | Ruolo | Disponibile da |
 |---|---|---|---|
-| `postgres` | **5433** → 5432 | Dati applicativi + vettori (pgvector) + database di Langflow | Fase 0 ✅ |
+| `postgres` | **5433** → 5432 | Dati applicativi + vettori (pgvector) + database di Langflow; un ruolo con il minimo privilegio per ogni servizio | Fase 0 ✅ |
 | `ollama` | 11434 | Modello di embedding locale (`bge-m3`, 1024 dimensioni) e LLM locale opzionale | Fase 0 ✅ |
 | `ingest` | — | Job una tantum: carica, divide e indicizza i documenti | Fase 1 ✅ |
 | `rag-api` | 8080 | Retrieval, generazione della risposta con citazioni, filtri di permesso | Fase 2 ✅ |
 | `langflow` | 7860 | Prototipazione visuale dei flussi | Fase 3 ✅ |
 | `mcp-server` | 8000 | Espone Bussola come tool/resource/prompt MCP (Streamable HTTP, `/mcp`) | Fase 4 ✅ |
+| `audit-job` | — | Job: svuota le domande vecchie e cancella le righe scadute del registro di audit | Fase 5 ✅ |
 
 > **Porta 5433 per PostgreSQL.** Sull'host Postgres è esposto sulla 5433 per non entrare in conflitto con un PostgreSQL già installato localmente. Dentro la rete Compose i servizi lo raggiungono come `postgres:5432`. Tutte le porte sono pubblicate solo su `127.0.0.1`.
 
 ---
 
-## Avvio rapido (stato attuale: Fase 4)
+## Avvio rapido (stato attuale: Fase 5)
 
 Prerequisiti: Docker Desktop (backend WSL2) o Docker Engine con Compose v2, Git, [uv](https://docs.astral.sh/uv/), Python 3.12. Su Windows i comandi vanno lanciati in **Git Bash**.
 
@@ -93,6 +97,8 @@ Generazione delle chiavi casuali per il `.env`:
 ```bash
 uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
+
+Un valore diverso per ciascuna variabile: `POSTGRES_PASSWORD`, `API_DB_PASSWORD`, `INGEST_DB_PASSWORD`, `AUDIT_DB_PASSWORD`, `RAG_API_KEY`, `AUDIT_HMAC_KEY` (deve essere diversa da `RAG_API_KEY`) e le variabili `LANGFLOW_*`. Senza le chiavi, o con chiavi troppo corte, `rag-api` non parte.
 
 ### Verifica
 
@@ -149,7 +155,7 @@ curl -s http://localhost:8080/health              # {"status":"ok"}
 docker compose build rag-api ingest && docker compose up -d rag-api
 ```
 
-Con `RETRIEVAL_MAX_DISTANCE` (es. `0.55`) i chunk troppo lontani dalla domanda vengono scartati prima dell'LLM. Il valore si sceglie con `uv run python scripts/calibra_soglia.py`, che misura le distanze sul golden set con la soglia spenta.
+Con `RETRIEVAL_MAX_DISTANCE` (oggi `0.56`) i chunk troppo lontani dalla domanda vengono scartati prima dell'LLM. Il valore si sceglie con `uv run python scripts/calibra_soglia.py`, che misura le distanze sul golden set con la soglia spenta.
 
 Documentazione interattiva degli endpoint: http://localhost:8080/docs
 
@@ -164,13 +170,16 @@ curl -s -X POST http://localhost:8080/ask \
   | PYTHONUTF8=1 python -m json.tool --no-ensure-ascii
 ```
 
-Test completi (gli integration test vengono saltati se `rag-api` non è attivo):
+Test:
 
 ```bash
-uv run pytest -q                                   # atteso: 74 passed, 1 skipped (test dell'agente)
+uv run pytest -q -m "not integration"              # unit test, senza Docker: 160 passed, 1 skipped (agente)
+uv run pytest -q -m integration                    # contro lo stack in Docker (rag-api e postgres attivi): 61 passed
 uv run --extra agent pytest -q tests/test_agent.py # test dell'agente (4 passed)
-cd mcp_server && uv run pytest -q && cd ..         # test del server MCP
+cd mcp_server && uv run pytest -q && cd ..         # test del server MCP (15 passed)
 ```
+
+Gli stessi unit test, `ruff` e la build delle immagini girano nella CI di GitHub Actions a ogni push e pull request.
 
 ### Langflow (Fase 3)
 
@@ -215,7 +224,55 @@ uv run --extra agent python -m bussola.agent "Con che coppia serro un raccordo R
 
 Nei log compare l'elenco dei tool chiamati (atteso: due `cerca_documenti`, uno per parte della domanda).
 
+### Qualità, audit e operatività (Fase 5)
+
+**Valutazione** (stack avviato e documenti indicizzati):
+
+```bash
+uv run python eval/run_eval.py --solo-search   # solo retrieval (hit@k, MRR, permessi): pochi secondi
+uv run python eval/run_eval.py                 # anche le risposte: 25-65 minuti con l'LLM su CPU
+```
+
+Il report va in `eval/report.md`, i risultati grezzi in `eval/out/` (non versionata). Il codice di uscita è 1 se c'è almeno una violazione dei permessi. Per ricalibrare la soglia: commenta `RETRIEVAL_MAX_DISTANCE` nel `.env`, ricrea `rag-api` (`docker compose up -d --force-recreate rag-api`) e lancia `uv run python scripts/calibra_soglia.py`.
+
+**Feedback** su una propria risposta (al posto di `1` metti il `query_id` restituito da `/ask`; atteso `204`, `404` se la domanda non esiste o è di un altro utente):
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" -X POST http://localhost:8080/feedback \
+  -H "Content-Type: application/json" -H "X-API-Key: $RAG_API_KEY" \
+  -H "X-User-Id: mario.rossi" -H "X-User-Departments: qualita" -H "X-User-Clearance: interno" \
+  -d '{"query_id": 1, "value": 1}'
+```
+
+**Conservazione dell'audit** (job da pianificare in produzione; in sviluppo si lancia a mano):
+
+```bash
+docker compose --profile tools build audit-job   # solo la prima volta o dopo modifiche a src/
+docker compose run --rm audit-job                # svuota le domande oltre AUDIT_QUESTION_DAYS, cancella le righe oltre AUDIT_RETENTION_DAYS
+```
+
+**Monitoraggio:**
+
+```bash
+curl -s -H "X-API-Key: $RAG_API_KEY" http://localhost:8080/metrics | uv run python -m json.tool   # richieste e latenza per endpoint dall'avvio
+docker compose exec -T postgres psql -U bussola -d bussola < infra/postgres/monitoring.sql   # volumi, latenza, domande senza fonti, feedback
+docker compose logs --tail 20 rag-api                                                      # una riga JSON per richiesta, con request_id
+```
+
+Ogni risposta ha l'header `X-Request-ID` (riusato se il client ne manda uno valido), lo stesso che compare nei log.
+
+**Limiti delle richieste** (valori nel `.env`): `RATE_LIMIT_ASK_PER_MINUTE=10` e `RATE_LIMIT_OTHER_PER_MINUTE=60` per utente (oltre: `429` con `Retry-After`), `ASK_MAX_CONCURRENT=2` risposte in parallelo (oltre: `503`), `MAX_BODY_BYTES=16384` (oltre: `413`).
+
+**Aggiornare un database creato prima della Fase 5** (gli script di init girano solo alla creazione del volume; entrambi i comandi sono idempotenti):
+
+```bash
+docker compose exec -T postgres psql -U bussola -d bussola < infra/postgres/migrations/001_audit_fase5.sql
+MSYS_NO_PATHCONV=1 docker compose exec -T postgres bash /docker-entrypoint-initdb.d/05_ruoli.sh   # il prefisso serve solo in Git Bash
+docker compose up -d --force-recreate rag-api
+```
+
 ---
+
 
 ## Note tecniche e decisioni
 
@@ -241,29 +298,55 @@ Nei log compare l'elenco dei tool chiamati (atteso: due `cerca_documenti`, uno p
 - **LLM intercambiabile da configurazione** (`init_chat_model` di LangChain). Con Ollama il ragionamento visibile dei modelli "thinking" è disattivato (`reasoning=False`) e il contesto è configurabile con `LLM_NUM_CTX` (4096 token in sviluppo: 6 chunk più il prompt stanno in circa 2.500 token).
 - **Modello locale dimensionato sulla memoria disponibile:** in sviluppo si usa `qwen3:4b-instruct-2507-q4_K_M` perché Langflow, Ollama e Postgres devono stare insieme nel budget di memoria di Docker (circa 7,6 GB su un PC da 16 GB). Con `qwen3:8b` e Langflow acceso il processo del modello veniva terminato per memoria esaurita (`unexpected EOF`): il problema è emerso dai test di regressione ed è stato diagnosticato con i log e `docker stats`. Si usa il tag completo della variante *instruct*: il tag generico `qwen3:4b` punta alla variante *thinking*, che ragiona anche con il ragionamento disattivato. In produzione l'LLM è un servizio cloud e si cambia solo da configurazione.
 - **Embedding locale (`bge-m3`)** in sviluppo: gratuito, buono sull'italiano, 1024 dimensioni (le stesse di Titan Text Embeddings V2 su Bedrock). Cambiare modello di embedding richiede sempre di reindicizzare.
+- **Misurare prima di cambiare (Fase 5):** il golden set e il report sono versionati, così ogni modifica si confronta con un riferimento. I controlli sono deterministici (fatti attesi, testi vietati, fonte citata, ufficio suggerito): un LLM "giudice" da 4B non sarebbe affidabile. I fatti attesi contengono solo ciò che serve per rispondere alla domanda così com'è posta.
+- **Prompt injection, difesa su due livelli:** in ingestione le righe che corrispondono a istruzioni note ("ignora le istruzioni precedenti…") vengono sostituite da un segnaposto; nel prompt una regola vieta di riportare password e credenziali anche se presenti nei documenti. Nessuno dei due livelli basta da solo.
+- **Pseudonimizzazione, non anonimizzazione:** l'hash HMAC impedisce di risalire all'utente senza la chiave (`AUDIT_HMAC_KEY`, obbligatoriamente diversa da `RAG_API_KEY`), ma chi ha la chiave può ricalcolarlo. Le risposte non vengono mai salvate. In un contesto reale tempi di conservazione e uso del registro vanno decisi con DPO e HR.
+- **Un ruolo PostgreSQL per servizio:** `bussola_api` legge l'indice e scrive l'audit senza poterne rileggere le domande, `bussola_ingest` scrive solo indice e registro dei documenti, `bussola_audit` è l'unico che cancella da `query_log`. L'amministratore `bussola` serve solo per schema, migrazioni e indici; a `PUBLIC` sono tolti i permessi di default.
+- **Limiti in memoria, senza librerie esterne:** bastano per un solo processo dell'API. Con più repliche il limite va spostato su un gateway o su un archivio condiviso (es. Redis).
+- **Osservabilità leggera:** niente Prometheus o Grafana su un PC da 16 GB; log JSON, `/metrics` in memoria e query SQL. In cloud gli stessi log JSON vanno in Azure Monitor o CloudWatch senza modifiche al codice.
+- **Versioni fissate e Dependabot:** immagini e strumenti con versione esatta, aggiornamenti proposti con pull request. La CI costruisce le immagini ma non esegue la valutazione (servirebbe l'LLM): prima di unire un aggiornamento di immagine si lancia `eval/run_eval.py` in locale.
+- **Memoria di Ollama esplicita:** `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_CONTEXT_LENGTH=4096`, `OLLAMA_MAX_LOADED_MODELS=2` e `LLAMA_ARG_CACHE_RAM=0` nel compose. Il problema è stato diagnosticato con `dmesg` (OOM killer) e un monitor della memoria durante la valutazione.
+
+## Limiti noti
+
+- **Identità dagli header:** in sviluppo chiunque abbia l'API key può dichiarare utente, reparto e livello. Va sostituita da un token firmato dell'identity provider prima di qualsiasi esposizione (Fase 6).
+- **Latenza su CPU:** p50 18 s e p95 41 s con il modello locale; non è confrontabile con l'obiettivo di produzione (p95 < 6 s), che richiede un LLM in cloud o una GPU.
+- **Modello da 4B:** in 5 domande su 40 la risposta è corretta ma omette un dettaglio. Il report si rigenera con un modello diverso cambiando solo il `.env`.
+- **Job di conservazione non pianificato** e limiti delle richieste validi per un solo processo (vedi sopra).
+- **`/docs` (Swagger) è aperta** in sviluppo: da disattivare o proteggere in produzione.
+
 
 ---
 
-## Struttura del repository (a regime)
+## Struttura del repository
 
 ```
 bussola-rag/
 ├── README.md
 ├── .env.example
+├── .github/
+│   ├── workflows/ci.yml          # CI: ruff, unit test, test MCP, build delle immagini
+│   └── dependabot.yml            # aggiornamenti di GitHub Actions e immagini Docker
 ├── docker-compose.yml
-├── Dockerfile                    # immagine del job ingest (fase 1) e di rag-api (fase 2)
+├── Dockerfile                    # immagine di rag-api e dei job ingest e audit-job
 ├── pyproject.toml / uv.lock
-├── infra/postgres/init/          # script eseguiti al primo avvio di Postgres
+├── infra/postgres/init/          # script eseguiti al primo avvio di Postgres (estensioni, schema, ruoli)
+├── infra/postgres/migrations/    # modifiche da applicare a un database già esistente
 ├── infra/postgres/indexes.sql    # indici HNSW e sui metadati (dopo la prima ingestione)
+├── infra/postgres/monitoring.sql # query di monitoraggio sul registro di audit
 ├── data/raw/<reparto>/<riservatezza>/   # documenti sorgente sintetici
 ├── data/revisioni/               # revisioni successive, per provare l'aggiornamento
 ├── src/bussola/
 │   ├── config.py                 # impostazioni da variabili d'ambiente
 │   ├── providers.py              # factory di LLM ed embedding (locale / cloud)
 │   ├── vectorstore.py            # PGVectorStore + colonne di metadati
-│   ├── ingest.py                 # pipeline di ingestione
+│   ├── ingest.py                 # ingestione: loader, filtro anti-injection, chunk, embedding
 │   ├── rag.py                    # retrieval filtrato + generazione con citazioni
 │   ├── api.py                    # FastAPI
+│   ├── audit.py                  # pseudonimi HMAC, feedback, job di conservazione
+│   ├── ratelimit.py              # limiti per utente, concorrenza, dimensione delle richieste
+│   ├── observability.py          # log JSON, request id, metriche per endpoint
+│   ├── evaluation.py             # metriche della valutazione (hit@k, MRR, fatti attesi…)
 │   └── agent.py                  # agente LangChain client MCP
 ├── mcp_server/                   # server MCP: progetto separato, dipendenze e Dockerfile propri
 │   ├── server.py
@@ -272,7 +355,10 @@ bussola-rag/
 │   ├── calibra_soglia.py         # misura le distanze sul golden set e suggerisce la soglia
 │   └── registra_claude_desktop.py
 ├── flows/                        # flussi Langflow esportati in JSON
-├── eval/golden_set.yaml          # domande di valutazione (anche senza risposta)
+├── eval/
+│   ├── golden_set.yaml           # 40 domande di valutazione (anche senza risposta)
+│   ├── run_eval.py               # esegue la valutazione contro l'API
+│   └── report.md                 # report di riferimento
 └── tests/
 ```
 
@@ -282,7 +368,7 @@ La documentazione tecnica di dettaglio (setup, database, container, LangChain, L
 
 ## Stack
 
-Python 3.12 · uv · LangChain 1.x · langchain-postgres (`PGVectorStore`) · PostgreSQL 17 + pgvector · Ollama · FastAPI · MCP Python SDK 2.x (spec MCP 2026-07-28) · Langflow 1.13 · Docker Compose · Azure / AWS
+Python 3.12 · uv · LangChain 1.x · langchain-postgres (`PGVectorStore`) · PostgreSQL 17 + pgvector · Ollama · FastAPI · MCP Python SDK 2.x (spec MCP 2026-07-28) · Langflow 1.13 · Docker Compose · GitHub Actions · Dependabot · Azure / AWS
 
 ## Licenza e note
 
