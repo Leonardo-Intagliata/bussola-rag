@@ -31,7 +31,7 @@ services:
   ollama:
     # Versione fissata: con "latest" una nuova release di llama.cpp può cambiare memoria e
     # comportamento (Fase 5.3). Aggiornamenti via Dependabot, provati con eval/run_eval.py.
-    image: ollama/ollama:0.40.16
+    image: ollama/ollama:0.40.21
     restart: unless-stopped
     # Docker su un PC da 16 GB ha ~7,6 GB. Il 10/12/2026 il kernel ha ucciso llama-server per
     # memoria esaurita (OOM) a ogni valutazione completa: la cache dei prompt in RAM di llama.cpp
