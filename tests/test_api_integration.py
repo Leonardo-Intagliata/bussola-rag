@@ -243,3 +243,17 @@ def test_corpo_troppo_grande_riceve_413(client: httpx.Client) -> None:
         "/search", json={"question": domanda}, headers=user_headers(("it",), "pubblico")
     )
     assert response.status_code == 413
+
+
+# --- osservabilità (fase 5.7) --------------------------------------------------------------------
+def test_ogni_risposta_ha_x_request_id(client: httpx.Client) -> None:
+    response = client.get("/health")
+    assert len(response.headers["X-Request-ID"]) >= 1
+
+
+def test_metrics_richiede_la_chiave_e_conta_le_ricerche(client: httpx.Client) -> None:
+    assert httpx.get(f"{API_URL}/metrics", timeout=5).status_code == 401
+    search(client, "Come configuro la VPN?", ("it",), "pubblico")
+    response = client.get("/metrics", headers=user_headers(("it",), "pubblico"))
+    assert response.status_code == 200
+    assert response.json()["endpoint"]["POST /search"]["per_stato"]["200"] >= 1

@@ -2,7 +2,7 @@
 """Impostazioni di Bussola, lette solo da variabili d'ambiente (e dal file .env in sviluppo)."""
 
 from functools import lru_cache
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     # all'avvio con api_key(). SecretStr la nasconde da log e repr.
     rag_api_key: SecretStr | None = None
     log_level: str = "INFO"
+    # "json" nel container (una riga per evento, con request_id), "text" in sviluppo dall'host
+    log_format: Literal["json", "text"] = "text"
 
     # Audit (query_log). Il segreto pseudonimizza l'utente con HMAC: facoltativo qui perché
     # l'ingestione non lo usa, l'API lo pretende all'avvio con audit_key().
