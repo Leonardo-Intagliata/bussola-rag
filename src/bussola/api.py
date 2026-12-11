@@ -2,6 +2,7 @@
 """API REST di Bussola: /health, /search, /ask, /feedback, /documents."""
 
 import logging
+import math
 import secrets
 import time
 from collections.abc import AsyncIterator
@@ -17,6 +18,7 @@ from bussola import audit
 from bussola.config import CLEARANCE_LEVELS, get_settings
 from bussola.providers import get_chat_model
 from bussola.rag import UserContext, answer, cited_ids, retrieve
+from bussola.ratelimit import BodySizeLimitMiddleware, ConcurrencyLimit, SlidingWindowLimiter
 from bussola.vectorstore import get_store
 
 settings = get_settings()
@@ -44,6 +46,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Bussola API", version="0.1.0", lifespan=lifespan)
+# Primo controllo, prima ancora della chiave: un corpo enorme non arriva nemmeno a FastAPI
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_bytes)
+
+ask_limiter = SlidingWindowLimiter(settings.rate_limit_ask_per_minute)
+other_limiter = SlidingWindowLimiter(settings.rate_limit_other_per_minute)
+ask_slots = ConcurrencyLimit(settings.ask_max_concurrent)
 
 
 # --- sicurezza -------------------------------------------------------------
@@ -71,6 +79,30 @@ def current_user(
 
 Auth = Depends(require_api_key)
 User = Annotated[UserContext, Depends(current_user)]
+
+
+def _enforce(limiter: SlidingWindowLimiter, user: UserContext) -> None:
+    wait = limiter.hit(user.user_id)
+    if wait is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="Troppe richieste: riprova tra poco",
+            headers={"Retry-After": str(max(1, math.ceil(wait)))},
+        )
+
+
+def limit_ask(user: User) -> None:
+    _enforce(ask_limiter, user)
+
+
+def limit_other(user: User) -> None:
+    _enforce(other_limiter, user)
+
+
+# Nelle liste "dependencies" Auth viene prima: una chiave sbagliata riceve 401 senza consumare
+# il limite dell'utente di cui ha scritto l'id negli header.
+AskLimit = Depends(limit_ask)
+OtherLimit = Depends(limit_other)
 
 
 # --- modelli ---------------------------------------------------------------
@@ -156,7 +188,7 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/search", dependencies=[Auth])
+@app.post("/search", dependencies=[Auth, OtherLimit])
 def search(req: AskRequest, user: User, request: Request) -> list[Source]:
     start = time.perf_counter()
     docs = retrieve(
@@ -172,8 +204,21 @@ def search(req: AskRequest, user: User, request: Request) -> list[Source]:
     return sources
 
 
-@app.post("/ask", dependencies=[Auth])
+@app.post("/ask", dependencies=[Auth, AskLimit])
 def ask(req: AskRequest, user: User, request: Request) -> AskResponse:
+    if not ask_slots.try_acquire():
+        raise HTTPException(
+            status_code=503,
+            detail="Bussola sta già rispondendo ad altre domande: riprova tra poco",
+            headers={"Retry-After": "15"},
+        )
+    try:
+        return _ask(req, user, request)
+    finally:
+        ask_slots.release()
+
+
+def _ask(req: AskRequest, user: UserContext, request: Request) -> AskResponse:
     start = time.perf_counter()
     docs = retrieve(
         request.app.state.store,
@@ -195,7 +240,7 @@ def ask(req: AskRequest, user: User, request: Request) -> AskResponse:
     return AskResponse(answer=text, sources=sources, latency_ms=ms, query_id=query_id)
 
 
-@app.post("/feedback", dependencies=[Auth], status_code=204, response_class=Response)
+@app.post("/feedback", dependencies=[Auth, OtherLimit], status_code=204, response_class=Response)
 def feedback(req: FeedbackRequest, user: User) -> Response:
     """👍/👎 su una propria risposta di /ask. Stessa risposta (404) se l'id non esiste o è di
     un altro utente: chi prova id a caso non scopre quali domande esistono."""
@@ -215,7 +260,7 @@ def feedback(req: FeedbackRequest, user: User) -> Response:
     return Response(status_code=204)
 
 
-@app.get("/documents", dependencies=[Auth])
+@app.get("/documents", dependencies=[Auth, OtherLimit])
 def documents(user: User) -> list[dict[str, Any]]:
     """Elenco dei documenti VISIBILI all'utente (usato dalla resource MCP in fase 4)."""
     level = CLEARANCE_LEVELS.index(user.clearance)

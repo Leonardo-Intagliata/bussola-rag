@@ -4,6 +4,7 @@ Se l'API non risponde su localhost:8080 i test vengono saltati (skip), non falli
 """
 
 import re
+import uuid
 from collections.abc import Iterator
 
 import httpx
@@ -220,3 +221,25 @@ def test_feedback_senza_identita_restituisce_401(client: httpx.Client) -> None:
         headers={"X-User-Departments": "", "X-User-Clearance": "pubblico"},
     )
     assert response.status_code == 401
+
+
+# --- limiti delle richieste (fase 5.6) -----------------------------------------------------------
+def test_troppe_ricerche_ricevono_429_con_retry_after(client: httpx.Client) -> None:
+    """Utente nuovo a ogni esecuzione: il test non consuma il limite degli altri test."""
+    limite = get_settings().rate_limit_other_per_minute
+    headers = {**user_headers(("it",), "pubblico"), "X-User-Id": f"pytest-{uuid.uuid4().hex[:8]}"}
+    risposte = [
+        client.post("/search", json={"question": "Come configuro la VPN?"}, headers=headers)
+        for _ in range(limite + 1)
+    ]
+    assert [r.status_code for r in risposte[:limite]] == [200] * limite
+    assert risposte[-1].status_code == 429
+    assert int(risposte[-1].headers["Retry-After"]) >= 1
+
+
+def test_corpo_troppo_grande_riceve_413(client: httpx.Client) -> None:
+    domanda = "a" * (get_settings().max_body_bytes + 1_000)
+    response = client.post(
+        "/search", json={"question": domanda}, headers=user_headers(("it",), "pubblico")
+    )
+    assert response.status_code == 413
