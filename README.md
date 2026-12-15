@@ -271,6 +271,17 @@ MSYS_NO_PATHCONV=1 docker compose exec -T postgres bash /docker-entrypoint-initd
 docker compose up -d --force-recreate rag-api
 ```
 
+**Aggiornare un database creato prima di pgvector 1.0.0** (dicembre 2026). Il backup va fatto prima: dopo `ALTER EXTENSION vector UPDATE` l'immagine 0.8.7 non va più usata con il volume, e per tornare indietro si ripristinano i dump con `pg_restore`. Il comando va eseguito in ogni database che ha l'estensione:
+
+```bash
+docker compose exec -T postgres pg_dump -U bussola -Fc bussola > backup_bussola.dump            # *.dump è in .gitignore
+docker compose exec -T postgres pg_dump -U bussola -Fc bussola_lab > backup_bussola_lab.dump
+docker compose up -d postgres                                                                     # immagine 1.0.0-pg17-bookworm
+docker compose exec -T postgres psql -U bussola -d bussola < infra/postgres/migrations/002_pgvector_1_0.sql       # stampa 1.0.0
+docker compose exec -T postgres psql -U bussola -d bussola_lab < infra/postgres/migrations/002_pgvector_1_0.sql   # stampa 1.0.0
+docker compose up -d --force-recreate rag-api
+```
+
 ---
 
 

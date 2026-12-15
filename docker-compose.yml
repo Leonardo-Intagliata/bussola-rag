@@ -4,7 +4,7 @@ name: bussola
 services:
   postgres:
     # Versioni fissate (Fase 5.8): "pg17" seguirebbe ogni nuova versione di pgvector.
-    # pgvector 0.8.7 su PostgreSQL 17 (Debian 12 bookworm), come nel report di riferimento.
+    # pgvector 1.0.0 su PostgreSQL 17 (Debian 12 bookworm, la stessa glibc del volume esistente).
     image: pgvector/pgvector:1.0.0-pg17-bookworm
     restart: unless-stopped
     environment:
