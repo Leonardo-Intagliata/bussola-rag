@@ -7,6 +7,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from importlib.metadata import version
 from typing import Annotated, Any, Literal
 
 import psycopg
@@ -44,7 +45,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="Bussola API", version="0.1.0", lifespan=lifespan)
+# Versione letta da pyproject.toml (pacchetto installato): una sola fonte da tenere allineata
+app = FastAPI(title="Bussola API", version=version("bussola"), lifespan=lifespan)
 # Primo controllo, prima ancora della chiave: un corpo enorme non arriva nemmeno a FastAPI
 app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_bytes)
 # Aggiunto per ultimo = il più esterno: registra anche i 413 qui sopra e gli errori non gestiti
