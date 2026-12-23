@@ -19,6 +19,8 @@ dependencies = [
     "pypdf",
     "docx2txt",
     "pyyaml",
+    # Fase 6.1, token RS256. Minimo 2.15.1: le versioni precedenti hanno CVE del 2026
+    "pyjwt[crypto]>=2.15.1",
 ]
 
 [project.optional-dependencies]

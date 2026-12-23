@@ -30,6 +30,7 @@ from typing import Any
 import httpx
 import yaml
 
+from bussola.auth import identity_headers
 from bussola.config import get_settings
 from bussola.evaluation import suggest_threshold
 
@@ -56,11 +57,10 @@ def cerca(client: httpx.Client, domanda: str, utente: dict[str, Any]) -> list[di
     risposta = client.post(
         "/search",
         json={"question": domanda},
-        headers={
-            "X-User-Id": "calibra-soglia",
-            "X-User-Departments": ",".join(utente["reparti"]),
-            "X-User-Clearance": utente["livello"],
-        },
+        # header X-User-* o token firmato, secondo AUTH_MODE del .env (fase 6.1)
+        headers=identity_headers(
+            get_settings(), "calibra-soglia", utente["reparti"], utente["livello"]
+        ),
     )
     risposta.raise_for_status()
     risultati: list[dict[str, Any]] = risposta.json()

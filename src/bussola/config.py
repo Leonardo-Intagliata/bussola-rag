@@ -2,6 +2,7 @@
 """Impostazioni di Bussola, lette solo da variabili d'ambiente (e dal file .env in sviluppo)."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Literal, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -70,6 +71,20 @@ class Settings(BaseSettings):
     rate_limit_other_per_minute: int = Field(default=60, ge=1)  # /search, /feedback, /documents
     ask_max_concurrent: int = Field(default=2, ge=1)
     max_body_bytes: int = Field(default=16_384, ge=1_024)
+
+    # Identità dell'utente (auth.py, Fase 6.1).
+    # headers = SOLO SVILUPPO: reparti e livello li dichiara il client negli header X-User-*.
+    # jwt = token RS256 firmato (staging): gli header X-User-* vengono ignorati.
+    auth_mode: Literal["headers", "jwt"] = "headers"
+    jwt_issuer: str = Field(default="bussola-dev", min_length=1)
+    jwt_audience: str = Field(default="bussola-api", min_length=1)
+    # Durata massima accettata (exp - iat), anche per un token firmato correttamente
+    jwt_max_ttl_minutes: int = Field(default=720, ge=1, le=1440)
+    # rag-api usa la chiave pubblica (verifica). La privata serve solo sull'host
+    # (scripts/emetti_token.py, valutazione, test) e non entra mai in un container.
+    # Percorsi relativi alla radice del repository; nel container il compose passa i suoi.
+    jwt_public_key_file: Path = Path("secrets/public/jwt_public.pem")
+    jwt_private_key_file: Path = Path("secrets/private/jwt_private.pem")
 
     @field_validator("retrieval_max_distance", mode="before")
     @classmethod

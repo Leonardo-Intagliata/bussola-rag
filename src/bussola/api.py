@@ -16,6 +16,14 @@ from langchain_core.documents import Document
 from pydantic import BaseModel, Field
 
 from bussola import audit
+from bussola.auth import (
+    ANONYMOUS,
+    AuthError,
+    BadIdentityHeaders,
+    TokenVerifier,
+    load_public_key,
+    resolve_identity,
+)
 from bussola.config import CLEARANCE_LEVELS, get_settings
 from bussola.observability import RequestLogMiddleware, RequestMetrics, configure_logging
 from bussola.providers import get_chat_model
@@ -30,6 +38,18 @@ log = logging.getLogger("bussola.api")
 API_KEY = settings.api_key().encode()
 # Stesso principio per il segreto che pseudonimizza gli utenti nel registro di audit.
 AUDIT_KEY = settings.audit_key()
+# Fase 6.1: con AUTH_MODE=jwt la chiave pubblica si carica all'avvio. Se manca, non è RSA o è
+# troppo corta, l'API non parte (fail fast) invece di rifiutare ogni richiesta con un 401.
+TOKEN_VERIFIER = (
+    TokenVerifier(
+        public_key=load_public_key(settings.jwt_public_key_file),
+        issuer=settings.jwt_issuer,
+        audience=settings.jwt_audience,
+        max_ttl_s=settings.jwt_max_ttl_minutes * 60,
+    )
+    if settings.auth_mode == "jwt"
+    else None
+)
 
 
 @asynccontextmanager
@@ -37,10 +57,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.store = get_store(settings)
     app.state.llm = get_chat_model(settings)
     log.info(
-        "Bussola API pronta (llm=%s/%s, embedding=%s)",
+        "Bussola API pronta (llm=%s/%s, embedding=%s, identità=%s)",
         settings.llm_provider,
         settings.llm_model,
         settings.embedding_model,
+        settings.auth_mode,
     )
     yield
 
@@ -66,19 +87,37 @@ def require_api_key(x_api_key: Annotated[str | None, Header()] = None) -> None:
         raise HTTPException(status_code=401, detail="API key non valida")
 
 
-ANONYMOUS = "anonimo"
-
-
 def current_user(
+    authorization: Annotated[str | None, Header()] = None,
     x_user_id: Annotated[str, Header()] = ANONYMOUS,
     x_user_departments: Annotated[str, Header()] = "",
     x_user_clearance: Annotated[str, Header()] = "pubblico",
 ) -> UserContext:
-    """SVILUPPO: identità dagli header. PRODUZIONE: dai claim del token (Entra ID / Cognito)."""
-    if x_user_clearance not in CLEARANCE_LEVELS:
-        raise HTTPException(status_code=400, detail="Livello di riservatezza non valido")
-    departments = tuple(d.strip() for d in x_user_departments.split(",") if d.strip())
-    return UserContext(user_id=x_user_id, departments=departments, clearance=x_user_clearance)
+    """Chi sta chiedendo. AUTH_MODE=jwt: solo dal token firmato, gli header X-User-* sono
+    ignorati. AUTH_MODE=headers (SOLO SVILUPPO): dagli header dichiarati dal client."""
+    try:
+        identity = resolve_identity(
+            settings.auth_mode,
+            authorization=authorization,
+            x_user_id=x_user_id,
+            x_user_departments=x_user_departments,
+            x_user_clearance=x_user_clearance,
+            verifier=TOKEN_VERIFIER,
+        )
+    except AuthError as exc:
+        # Il motivo (es. ExpiredSignatureError) va solo nei log, il token mai.
+        # Al client un messaggio generico: non deve sapere quale controllo è fallito.
+        log.warning("Token rifiutato: %s", exc)
+        raise HTTPException(
+            status_code=401,
+            detail="Token mancante o non valido",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
+    except BadIdentityHeaders as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return UserContext(
+        user_id=identity.user_id, departments=identity.departments, clearance=identity.clearance
+    )
 
 
 Auth = Depends(require_api_key)
@@ -104,7 +143,7 @@ def limit_other(user: User) -> None:
 
 
 # Nelle liste "dependencies" Auth viene prima: una chiave sbagliata riceve 401 senza consumare
-# il limite dell'utente di cui ha scritto l'id negli header.
+# il limite dell'utente indicato negli header o nel token (che non viene nemmeno verificato).
 AskLimit = Depends(limit_ask)
 OtherLimit = Depends(limit_other)
 
@@ -251,7 +290,7 @@ def feedback(req: FeedbackRequest, user: User) -> Response:
     # Senza identità tutti gli anonimi avrebbero lo stesso pseudonimo e potrebbero votare
     # le domande gli uni degli altri.
     if not user.user_id.strip() or user.user_id == ANONYMOUS:
-        raise HTTPException(status_code=401, detail="Il feedback richiede l'identità (X-User-Id)")
+        raise HTTPException(status_code=401, detail="Il feedback richiede l'identità dell'utente")
     with psycopg.connect(settings.psycopg_dsn) as conn:
         found = audit.set_feedback(
             conn,
