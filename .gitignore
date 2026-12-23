@@ -11,5 +11,8 @@ __pycache__/
 *.dump
 *.sql.gz
 
+# Chiavi JWT e token (scripts/emetti_token.py): mai su git
+secrets/
+
 # Risultati grezzi della valutazione (eval/run_eval.py): uno per esecuzione
 eval/out/

@@ -197,7 +197,7 @@ docker compose up -d --build mcp-server
 docker compose ps mcp-server        # deve risultare "healthy"; endpoint: http://localhost:8000/mcp
 ```
 
-Il server riceve solo `RAG_API_KEY` e l'identità di sviluppo (`MCP_USER_DEPARTMENTS`, `MCP_USER_CLEARANCE`): niente password del database. Le richieste con un header `Host` diverso da localhost vengono rifiutate (protezione DNS rebinding).
+Il server riceve solo `RAG_API_KEY` e l'identità di sviluppo (`MCP_USER_DEPARTMENTS`, `MCP_USER_CLEARANCE`), oppure, con `AUTH_MODE=jwt`, il token dell'utente in `secrets/mcp` (vedi Fase 6.1): niente password del database né chiavi di firma. Le richieste con un header `Host` diverso da localhost vengono rifiutate (protezione DNS rebinding).
 
 **MCP Inspector** (strumento ufficiale di debug):
 
@@ -282,6 +282,27 @@ docker compose exec -T postgres psql -U bussola -d bussola_lab < infra/postgres/
 docker compose up -d --force-recreate rag-api
 ```
 
+### Identità con token firmato (Fase 6.1)
+
+Con `AUTH_MODE=jwt` l'utente non dichiara più reparto e livello negli header: arrivano dai claim di un token JWT firmato con RS256 (`sub`, `departments`, `clearance`, `iss`, `aud`, `iat`, `exp`). Gli header `X-User-*` vengono **ignorati**. L'API key resta e identifica il client (script, server MCP, intranet); il token identifica l'utente.
+
+```bash
+uv run python scripts/emetti_token.py chiavi    # una volta: secrets/private (solo host) e secrets/public
+uv run python scripts/emetti_token.py mcp       # token del server MCP in secrets/mcp, valido 8 ore
+# nel .env: AUTH_MODE=jwt, poi
+docker compose up -d --build rag-api mcp-server
+TOKEN=$(uv run python scripts/emetti_token.py token --sub mario.rossi --reparti qualita --livello interno)
+curl -s -X POST http://localhost:8080/search \
+  -H "X-API-Key: $RAG_API_KEY" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"question": "Come si gestisce una non conformità?"}'
+```
+
+- **Chi ha quale chiave:** la chiave privata resta sull'host (`scripts/emetti_token.py`, valutazione, test); `rag-api` monta in sola lettura solo la chiave pubblica, quindi verifica i token ma non può crearne; il server MCP non ha chiavi e inoltra il token, che rilegge a ogni richiesta (si rinnova senza riavvii).
+- **Controlli:** solo `RS256` (niente `alg: none`, niente HS256 con la chiave pubblica), claim obbligatori, `aud` e `iss` esatti, tolleranza di 30 s sugli orologi, durata massima `JWT_MAX_TTL_MINUTES` anche per un token firmato correttamente, formato di `sub`, reparti e livello. Ogni errore è un `401` generico con `WWW-Authenticate: Bearer`; il motivo va solo nei log, il token mai.
+- **Rate limit e audit** usano `sub`: lo pseudonimo nel registro e il limite per utente non dipendono più da un header dichiarato dal client.
+- **Equivalente in produzione:** il token lo emette l'identity provider (Entra ID, Cognito, Keycloak) e l'API ne scarica la chiave pubblica; la verifica nell'API resta la stessa.
+- `run_eval.py`, `calibra_soglia.py` e i test di integrazione seguono `AUTH_MODE` del `.env`: in modalità jwt firmano un token di 5 minuti per ogni profilo. Langflow (laboratorio della Fase 3) usa ancora gli header e funziona solo con `AUTH_MODE=headers`.
+
 ---
 
 
@@ -305,7 +326,8 @@ docker compose up -d --force-recreate rag-api
 - **Server MCP sottile e stateless:** traduce le richieste MCP in chiamate REST all'API, dove restano retrieval, permessi e audit. Tool in sola lettura dichiarati con le *annotations*; il testo dei documenti viaggia racchiuso in `<documento>` con un avviso esplicito per il modello che lo riceve.
 - **Agente con un solo tool:** l'agente LangChain usa solo `cerca_documenti` e compone lui la risposta. `chiedi_a_bussola` farebbe lavorare l'LLM due volte (nell'API e nell'agente), oltre i timeout con un modello locale su CPU. `langchain-mcp-adapters` usa ancora la revisione MCP precedente: il server le serve entrambe.
 - **Langflow come client MCP non realizzato, per scelta:** con 16 GB di RAM Langflow, Ollama e l'LLM non stanno comodamente insieme, e la funzione client MCP è già dimostrata da Claude Desktop e dall'agente. Langflow resta il laboratorio della Fase 3.
-- **Identità dagli header solo in sviluppo:** chiunque abbia l'API key può dichiarare reparto e livello. In produzione (Fase 6) l'identità arriverà da un token firmato dell'identity provider (Entra ID o Cognito).
+- **Identità dagli header solo in sviluppo:** con `AUTH_MODE=headers` chiunque abbia l'API key può dichiarare reparto e livello. Con `AUTH_MODE=jwt` (Fase 6.1) reparto e livello sono claim di un token RS256 firmato e gli header vengono ignorati; in produzione il token lo emetterebbe l'identity provider (Entra ID o Cognito).
+- **Firma asimmetrica (RS256) invece di un segreto condiviso (HS256):** l'API può verificare i token senza poterne creare, e la chiave pubblica non è un segreto. Gli algoritmi ammessi sono fissati nel codice (`["RS256"]`): il token non può scegliere come essere verificato.
 - **LLM intercambiabile da configurazione** (`init_chat_model` di LangChain). Con Ollama il ragionamento visibile dei modelli "thinking" è disattivato (`reasoning=False`) e il contesto è configurabile con `LLM_NUM_CTX` (4096 token in sviluppo: 6 chunk più il prompt stanno in circa 2.500 token).
 - **Modello locale dimensionato sulla memoria disponibile:** in sviluppo si usa `qwen3:4b-instruct-2507-q4_K_M` perché Langflow, Ollama e Postgres devono stare insieme nel budget di memoria di Docker (circa 7,6 GB su un PC da 16 GB). Con `qwen3:8b` e Langflow acceso il processo del modello veniva terminato per memoria esaurita (`unexpected EOF`): il problema è emerso dai test di regressione ed è stato diagnosticato con i log e `docker stats`. Si usa il tag completo della variante *instruct*: il tag generico `qwen3:4b` punta alla variante *thinking*, che ragiona anche con il ragionamento disattivato. In produzione l'LLM è un servizio cloud e si cambia solo da configurazione.
 - **Embedding locale (`bge-m3`)** in sviluppo: gratuito, buono sull'italiano, 1024 dimensioni (le stesse di Titan Text Embeddings V2 su Bedrock). Cambiare modello di embedding richiede sempre di reindicizzare.
@@ -320,7 +342,7 @@ docker compose up -d --force-recreate rag-api
 
 ## Limiti noti
 
-- **Identità dagli header:** in sviluppo chiunque abbia l'API key può dichiarare utente, reparto e livello. Va sostituita da un token firmato dell'identity provider prima di qualsiasi esposizione (Fase 6).
+- **Identità dagli header in sviluppo:** con `AUTH_MODE=headers` chiunque abbia l'API key può dichiarare utente, reparto e livello; fuori dallo sviluppo va usato `AUTH_MODE=jwt`. I token sono emessi da uno script locale, non da un identity provider: non c'è revoca prima della scadenza (si limita la durata, e in emergenza si rigenerano le chiavi).
 - **Latenza su CPU:** p50 18 s e p95 41 s con il modello locale; non è confrontabile con l'obiettivo di produzione (p95 < 6 s), che richiede un LLM in cloud o una GPU.
 - **Modello da 4B:** in 5 domande su 40 la risposta è corretta ma omette un dettaglio. Il report si rigenera con un modello diverso cambiando solo il `.env`.
 - **Job di conservazione non pianificato** e limiti delle richieste validi per un solo processo (vedi sopra).
@@ -339,6 +361,7 @@ bussola-rag/
 │   ├── workflows/ci.yml          # CI: ruff, unit test, test MCP, build delle immagini
 │   └── dependabot.yml            # aggiornamenti di GitHub Actions e immagini Docker
 ├── docker-compose.yml
+├── secrets/                      # chiavi e token JWT, esclusa da git e dalle immagini
 ├── Dockerfile                    # immagine di rag-api e dei job ingest e audit-job
 ├── pyproject.toml / uv.lock
 ├── infra/postgres/init/          # script eseguiti al primo avvio di Postgres (estensioni, schema, ruoli)
@@ -354,6 +377,7 @@ bussola-rag/
 │   ├── ingest.py                 # ingestione: loader, filtro anti-injection, chunk, embedding
 │   ├── rag.py                    # retrieval filtrato + generazione con citazioni
 │   ├── api.py                    # FastAPI
+│   ├── auth.py                   # identità: header (sviluppo) o token JWT RS256 (staging)
 │   ├── audit.py                  # pseudonimi HMAC, feedback, job di conservazione
 │   ├── ratelimit.py              # limiti per utente, concorrenza, dimensione delle richieste
 │   ├── observability.py          # log JSON, request id, metriche per endpoint
@@ -363,6 +387,7 @@ bussola-rag/
 │   ├── server.py
 │   └── tests/
 ├── scripts/
+│   ├── emetti_token.py           # chiavi RSA e token JWT (solo sull'host)
 │   ├── calibra_soglia.py         # misura le distanze sul golden set e suggerisce la soglia
 │   └── registra_claude_desktop.py
 ├── flows/                        # flussi Langflow esportati in JSON

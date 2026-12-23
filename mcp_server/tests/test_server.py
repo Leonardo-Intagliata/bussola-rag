@@ -3,6 +3,7 @@
 ma senza rete e senza API (le chiamate HTTP sono sostituite da funzioni finte)."""
 
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -218,3 +219,80 @@ def test_limiti_dell_api_messaggio_con_attesa(code: int) -> None:
     errore = httpx.HTTPStatusError("limite", request=request, response=response)
     messaggio = server._messaggio_errore("/ask", errore)
     assert str(code) in messaggio and "12 secondi" in messaggio
+
+
+# --- identità da token (fase 6.1) ----------------------------------------------------------------
+TOKEN = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1dGVudGUtbWNwIn0.c2lnbmF0dXJh"
+
+
+@pytest.fixture
+def modalita_jwt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """AUTH_MODE=jwt con il file del token in una cartella temporanea (ancora vuota)."""
+    percorso = tmp_path / "mcp_token.jwt"
+    monkeypatch.setattr(server.settings, "auth_mode", "jwt")
+    monkeypatch.setattr(server.settings, "mcp_token_file", percorso)
+    return percorso
+
+
+def test_modalita_header_invia_l_identita_di_sviluppo() -> None:
+    headers = server._headers()
+    assert headers["X-User-Clearance"] == server.settings.mcp_user_clearance
+    assert "Authorization" not in headers
+
+
+def test_modalita_jwt_invia_solo_il_token(modalita_jwt: Path) -> None:
+    modalita_jwt.write_text(TOKEN + "\n", encoding="ascii")  # l'a capo finale viene tolto
+    headers = server._headers()
+    assert headers["Authorization"] == f"Bearer {TOKEN}"
+    assert not any(h.startswith("X-User-") for h in headers)
+    assert headers["X-API-Key"] == "chiave-di-test"
+
+
+def test_token_riletto_a_ogni_richiesta(modalita_jwt: Path) -> None:
+    """Rinnovo senza riavvio: la richiesta successiva usa già il token nuovo."""
+    modalita_jwt.write_text(TOKEN, encoding="ascii")
+    assert server._headers()["Authorization"].endswith(TOKEN)
+    nuovo = TOKEN.replace("c2lnbmF0dXJh", "bnVvdmE")
+    modalita_jwt.write_text(nuovo, encoding="ascii")
+    assert server._headers()["Authorization"].endswith(nuovo)
+
+
+@pytest.mark.parametrize(
+    "contenuto",
+    [b"", b"non e un token", b"a.b", b"a.b.c\nX-User-Clearance: riservato", b"a" * 9000 + b".b.c"],
+)
+def test_token_non_valido_rifiutato(modalita_jwt: Path, contenuto: bytes) -> None:
+    modalita_jwt.write_bytes(contenuto)
+    with pytest.raises(server.TokenNonDisponibile):
+        server._headers()
+
+
+@pytest.mark.asyncio
+async def test_token_mancante_messaggio_con_il_comando(modalita_jwt: Path) -> None:
+    async with Client(server.mcp) as client:
+        risultato = await client.call_tool("cerca_documenti", {"query": "VPN"})
+    assert risultato.is_error
+    testo = risultato.content[0].text
+    assert server.RINNOVO_TOKEN in testo
+    assert str(modalita_jwt) not in testo  # il percorso resta nei log, non va al modello
+
+
+def _errore_401(headers: dict[str, str]) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "http://rag-api:8080/search")
+    response = httpx.Response(401, headers=headers, request=request)
+    return httpx.HTTPStatusError("401", request=request, response=response)
+
+
+def test_401_del_token_suggerisce_il_rinnovo() -> None:
+    messaggio = server._messaggio_errore("/search", _errore_401({"WWW-Authenticate": "Bearer"}))
+    assert "token" in messaggio and server.RINNOVO_TOKEN in messaggio
+
+
+def test_401_della_chiave_resta_distinto() -> None:
+    messaggio = server._messaggio_errore("/search", _errore_401({}))
+    assert "RAG_API_KEY" in messaggio
+
+
+def test_settings_modalita_non_valida() -> None:
+    with pytest.raises(ValidationError):
+        server.Settings(_env_file=None, rag_api_key="x", auth_mode="token")

@@ -82,6 +82,17 @@ services:
       MAX_BODY_BYTES: ${MAX_BODY_BYTES:-16384}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-json}   # una riga JSON per evento, con request_id
+      # Identità (fase 6.1): headers in sviluppo, jwt per lo staging. Con jwt rag-api conosce
+      # solo la chiave PUBBLICA: verifica i token ma non può crearne.
+      AUTH_MODE: ${AUTH_MODE:-headers}
+      JWT_ISSUER: ${JWT_ISSUER:-bussola-dev}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-bussola-api}
+      JWT_MAX_TTL_MINUTES: ${JWT_MAX_TTL_MINUTES:-720}
+      JWT_PUBLIC_KEY_FILE: /run/bussola/public/jwt_public.pem
+    volumes:
+      # Solo la cartella della chiave pubblica, in sola lettura: la privata resta sull'host in
+      # secrets/private e non entra mai nel container.
+      - ./secrets/public:/run/bussola/public:ro
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -107,6 +118,14 @@ services:
       MCP_USER_DEPARTMENTS: "${MCP_USER_DEPARTMENTS:?MCP_USER_DEPARTMENTS mancante nel .env}"
       MCP_USER_CLEARANCE: "${MCP_USER_CLEARANCE:?MCP_USER_CLEARANCE mancante nel .env}"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      # Identità (fase 6.1): con jwt il server inoltra il token emesso sull'host e non conosce
+      # nessuna chiave. Il file viene riletto a ogni richiesta: si rinnova senza riavvio.
+      AUTH_MODE: ${AUTH_MODE:-headers}
+      MCP_TOKEN_FILE: /run/bussola/mcp/mcp_token.jwt
+    volumes:
+      # La cartella, non il file: lo script sostituisce il token in modo atomico (nuovo file +
+      # rename) e il montaggio di un singolo file continuerebbe a vedere quello vecchio.
+      - ./secrets/mcp:/run/bussola/mcp:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:

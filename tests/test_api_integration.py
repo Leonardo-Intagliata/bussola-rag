@@ -1,15 +1,20 @@
 """Test end-to-end su rag-api in esecuzione (docker compose up -d rag-api).
 
 Se l'API non risponde su localhost:8080 i test vengono saltati (skip), non falliti.
+L'identità segue AUTH_MODE del .env, lo stesso che legge rag-api: header X-User-* oppure un
+token firmato con la chiave privata dell'host (fase 6.1). I test "jwt" girano solo in quel caso.
 """
 
 import re
+import time
 import uuid
 from collections.abc import Iterator
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 
+from bussola.auth import identity_headers, issue_token, load_private_key
 from bussola.config import CLEARANCE_LEVELS, get_settings
 from bussola.rag import DEFAULT_OFFICE, NOT_FOUND_SENTENCE, OFFICES
 
@@ -60,12 +65,16 @@ CAPACITY_QUESTION = PROBE_QUESTIONS[-1]
 CAPACITY_SOURCE = "produzione/riservato/piano_capacita_2027.docx"
 
 
-def user_headers(departments: tuple[str, ...], clearance: str) -> dict[str, str]:
-    return {
-        "X-User-Id": "pytest",
-        "X-User-Departments": ",".join(departments),
-        "X-User-Clearance": clearance,
-    }
+JWT_MODE = get_settings().auth_mode == "jwt"
+solo_jwt = pytest.mark.skipif(not JWT_MODE, reason="solo con AUTH_MODE=jwt")
+solo_header = pytest.mark.skipif(JWT_MODE, reason="solo con AUTH_MODE=headers")
+
+
+def user_headers(
+    departments: tuple[str, ...], clearance: str, user_id: str = "pytest"
+) -> dict[str, str]:
+    """Identità nella modalità del .env: header X-User-* o "Authorization: Bearer <token>"."""
+    return dict(identity_headers(get_settings(), user_id, departments, clearance))
 
 
 def is_allowed(source: str, departments: tuple[str, ...], clearance: str) -> bool:
@@ -169,6 +178,7 @@ def test_search_restituisce_il_chunk_intero(client: httpx.Client) -> None:
     assert max(len(s["excerpt"]) for s in response.json()) > 300
 
 
+@solo_header
 def test_livello_non_valido_restituisce_400(client: httpx.Client) -> None:
     response = client.post(
         "/search", json={"question": "prova"}, headers={"X-User-Clearance": "segretissimo"}
@@ -200,7 +210,7 @@ def test_feedback_solo_sulla_propria_domanda(client: httpx.Client) -> None:
     assert own.status_code == 204, own.text
 
     # un altro utente non può votare (né scoprire) la domanda: stessa risposta di un id inesistente
-    other = {**headers, "X-User-Id": "pytest-altro-utente"}
+    other = user_headers(departments, clearance, user_id="pytest-altro-utente")
     stolen = client.post("/feedback", json={"query_id": query_id, "value": -1}, headers=other)
     assert stolen.status_code == 404
 
@@ -214,7 +224,8 @@ def test_feedback_valore_non_valido_restituisce_422(client: httpx.Client, value:
 
 
 def test_feedback_senza_identita_restituisce_401(client: httpx.Client) -> None:
-    """Gli anonimi condividono lo stesso pseudonimo: niente feedback senza X-User-Id."""
+    """Gli anonimi condividono lo stesso pseudonimo: niente feedback senza identità.
+    In modalità jwt la richiesta senza token viene respinta ancora prima (stesso 401)."""
     response = client.post(
         "/feedback",
         json={"query_id": 1, "value": 1},
@@ -227,7 +238,7 @@ def test_feedback_senza_identita_restituisce_401(client: httpx.Client) -> None:
 def test_troppe_ricerche_ricevono_429_con_retry_after(client: httpx.Client) -> None:
     """Utente nuovo a ogni esecuzione: il test non consuma il limite degli altri test."""
     limite = get_settings().rate_limit_other_per_minute
-    headers = {**user_headers(("it",), "pubblico"), "X-User-Id": f"pytest-{uuid.uuid4().hex[:8]}"}
+    headers = user_headers(("it",), "pubblico", user_id=f"pytest-{uuid.uuid4().hex[:8]}")
     risposte = [
         client.post("/search", json={"question": "Come configuro la VPN?"}, headers=headers)
         for _ in range(limite + 1)
@@ -257,3 +268,86 @@ def test_metrics_richiede_la_chiave_e_conta_le_ricerche(client: httpx.Client) ->
     response = client.get("/metrics", headers=user_headers(("it",), "pubblico"))
     assert response.status_code == 200
     assert response.json()["endpoint"]["POST /search"]["per_stato"]["200"] >= 1
+
+
+# --- identità da token (fase 6.1, solo con AUTH_MODE=jwt) ----------------------------------------
+def _token(
+    *,
+    key: rsa.RSAPrivateKey | None = None,
+    issuer: str | None = None,
+    audience: str | None = None,
+    now: int | None = None,
+) -> dict[str, str]:
+    """Token per it/pubblico, con un singolo valore cambiato a scelta del test."""
+    settings = get_settings()
+    token = issue_token(
+        key or load_private_key(settings.jwt_private_key_file),
+        sub="pytest-jwt",
+        departments=["it"],
+        clearance="pubblico",
+        issuer=issuer or settings.jwt_issuer,
+        audience=audience or settings.jwt_audience,
+        ttl_s=300,
+        now=now,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _search_status(client: httpx.Client, headers: dict[str, str]) -> httpx.Response:
+    return client.post("/search", json={"question": "Come configuro la VPN?"}, headers=headers)
+
+
+@solo_jwt
+def test_jwt_solo_header_x_user_401(client: httpx.Client) -> None:
+    """Gli header da soli non bastano più: serve il token firmato."""
+    headers = {"X-User-Id": "pytest", "X-User-Departments": "it", "X-User-Clearance": "interno"}
+    response = _search_status(client, headers)
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+    assert response.json()["detail"] == "Token mancante o non valido"  # nessun dettaglio in più
+
+
+@solo_jwt
+def test_jwt_header_x_user_ignorati(client: httpx.Client) -> None:
+    """Token hr/interno + header che dichiarano hr/riservato: il documento riservato non compare.
+    Il controllo che lo stesso documento esiste con un token riservato è
+    test_controllo_utente_autorizzato_vede_il_riservato."""
+    headers = {
+        **user_headers(("hr",), "interno"),
+        "X-User-Departments": "hr",
+        "X-User-Clearance": "riservato",
+    }
+    response = client.post("/search", json={"question": PROBE_QUESTIONS[0]}, headers=headers)
+    assert response.status_code == 200, response.text
+    sources = [s["source"] for s in response.json()]
+    assert not any(s.startswith("hr/riservato/") for s in sources), sources
+
+
+@solo_jwt
+def test_jwt_scaduto_401(client: httpx.Client) -> None:
+    past = int(time.time()) - 3600
+    assert _search_status(client, _token(now=past)).status_code == 401
+
+
+@solo_jwt
+def test_jwt_firmato_con_un_altra_chiave_401(client: httpx.Client) -> None:
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    assert _search_status(client, _token(key=other)).status_code == 401
+
+
+@solo_jwt
+def test_jwt_audience_o_issuer_sbagliati_401(client: httpx.Client) -> None:
+    assert _search_status(client, _token(audience="altra-api")).status_code == 401
+    assert _search_status(client, _token(issuer="altro-emittente")).status_code == 401
+
+
+@solo_jwt
+def test_jwt_chiave_api_controllata_prima_del_token(client: httpx.Client) -> None:
+    """Token valido ma chiave dell'API sbagliata: 401 della chiave, non del token."""
+    response = client.post(
+        "/search",
+        json={"question": "prova"},
+        headers={**_token(), "X-API-Key": "sbagliata"},
+    )
+    assert response.status_code == 401
+    assert response.json()["detail"] == "API key non valida"

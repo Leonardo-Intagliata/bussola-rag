@@ -29,6 +29,7 @@ from typing import Any
 import httpx
 import yaml
 
+from bussola.auth import identity_headers
 from bussola.config import get_settings
 from bussola.evaluation import evaluate_ask, evaluate_search, summarize
 
@@ -50,11 +51,8 @@ def call(client: httpx.Client, endpoint: str, question: dict[str, Any]) -> Any:
     response = client.post(
         endpoint,
         json={"question": question["domanda"]},
-        headers={
-            "X-User-Id": USER_ID,
-            "X-User-Departments": ",".join(user["reparti"]),
-            "X-User-Clearance": user["livello"],
-        },
+        # header X-User-* o token firmato, secondo AUTH_MODE del .env (fase 6.1)
+        headers=identity_headers(get_settings(), USER_ID, user["reparti"], user["livello"]),
     )
     response.raise_for_status()
     return response.json()
@@ -125,6 +123,7 @@ def render_report(meta: dict[str, Any], summary: dict[str, Any], rows: list[dict
         f"- **Golden set:** versione {meta['versione']}, {summary['questions']} domande",
         f"- **Modalità:** {'retrieval + risposte' if asked else 'solo retrieval (--solo-search)'}",
         f"- **LLM (dal .env):** {meta['llm']}",
+        f"- **Identità (dal .env):** {meta['identita']}",
         f"- **Retrieval (dal .env):** k = {meta['k']}, soglia di distanza = {meta['soglia']}",
         "",
         "## Riepilogo",
@@ -280,6 +279,7 @@ def main() -> None:
         "commit": git_info(),
         "versione": golden["versione"],
         "llm": f"{settings.llm_provider} / {settings.llm_model}",
+        "identita": settings.auth_mode,
         "k": settings.retrieval_k,
         "soglia": settings.retrieval_max_distance
         if settings.retrieval_max_distance is not None
@@ -294,7 +294,8 @@ def main() -> None:
         encoding="utf-8",
     )
     report = OUT_DIR / f"report_parziale_{stamp}.md" if args.ids else REPORT
-    report.write_text(render_report(meta, summary, rows), encoding="utf-8")
+    # newline="\n": anche su Windows il report versionato resta con fine riga LF
+    report.write_text(render_report(meta, summary, rows), encoding="utf-8", newline="\n")
     log.info("Report: %s | risultati grezzi: %s", report.relative_to(ROOT), raw.relative_to(ROOT))
 
     if summary["violations"]:

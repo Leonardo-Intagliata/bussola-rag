@@ -1,5 +1,6 @@
 # tests/test_config.py
-"""Test della configurazione: segreti obbligatori, soglia "vuota = spenta", retention coerente."""
+"""Test della configurazione: segreti obbligatori, soglia "vuota = spenta", retention coerente,
+modalità dell'identità (fase 6.1)."""
 
 import pytest
 
@@ -71,3 +72,20 @@ def test_retention_delle_domande_non_supera_quella_delle_righe() -> None:
 def test_retention_almeno_un_giorno(days: int) -> None:
     with pytest.raises(ValueError):
         settings(audit_question_days=days)
+
+
+# --- identità (fase 6.1) -------------------------------------------------------------------------
+def test_modalita_identita_predefinita_header() -> None:
+    assert settings().auth_mode == "headers"
+
+
+@pytest.mark.parametrize("mode", ["JWT", "token", ""])
+def test_modalita_identita_sconosciuta_blocca_l_avvio(mode: str) -> None:
+    with pytest.raises(ValueError):
+        settings(auth_mode=mode)
+
+
+@pytest.mark.parametrize("minutes", [0, 1441])
+def test_durata_massima_dei_token_limitata(minutes: int) -> None:
+    with pytest.raises(ValueError):
+        settings(jwt_max_ttl_minutes=minutes)
