@@ -20,6 +20,7 @@ import logging
 import psycopg
 
 from bussola.config import Settings, get_settings
+from bussola.observability import configure_logging
 
 log = logging.getLogger("bussola.audit")
 
@@ -87,9 +88,7 @@ def purge(conn: psycopg.Connection, question_days: int, retention_days: int) -> 
 
 def main() -> None:
     settings: Settings = get_settings()
-    logging.basicConfig(
-        level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s"
-    )
+    configure_logging(settings.log_level, settings.log_format)  # JSON nel container (LOG_FORMAT)
     with psycopg.connect(settings.psycopg_dsn) as conn:
         cleared, deleted = purge(conn, settings.audit_question_days, settings.audit_retention_days)
         conn.commit()

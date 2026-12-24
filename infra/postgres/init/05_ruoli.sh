@@ -19,6 +19,19 @@
 #   MSYS_NO_PATHCONV=1 docker compose exec -T postgres bash /docker-entrypoint-initdb.d/05_ruoli.sh
 set -euo pipefail
 
+# Fase 6.3 (profilo staging): le password possono arrivare da file (Docker secrets), con la
+# stessa convenzione dell'immagine di Postgres: <VARIABILE>_FILE=/run/secrets/<nome>.
+for var in API_DB_PASSWORD INGEST_DB_PASSWORD AUDIT_DB_PASSWORD; do
+    file_var="${var}_FILE"
+    if [ -n "${!file_var:-}" ]; then
+        if [ -n "${!var:-}" ]; then
+            echo "$var e $file_var insieme: usane uno solo" >&2
+            exit 1
+        fi
+        export "$var=$(< "${!file_var}")"
+    fi
+done
+
 : "${API_DB_PASSWORD:?API_DB_PASSWORD mancante}"
 : "${INGEST_DB_PASSWORD:?INGEST_DB_PASSWORD mancante}"
 : "${AUDIT_DB_PASSWORD:?AUDIT_DB_PASSWORD mancante}"

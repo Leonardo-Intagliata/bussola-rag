@@ -1,9 +1,11 @@
 # src/bussola/config.py
 """Impostazioni di Bussola, lette solo da variabili d'ambiente (e dal file .env in sviluppo)."""
 
+import ssl
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, Self
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -17,6 +19,44 @@ CLEARANCE_LEVELS = ["pubblico", "interno", "riservato"]
 # Generarli con: python -c "import secrets; print(secrets.token_urlsafe(32))"
 MIN_API_KEY_LENGTH = 32
 WEAK_API_KEYS = {"dev-only", "genera_una_chiave_lunga_casuale"}
+
+
+# Segreti da file (Docker secrets, Fase 6.3): un file di segreto è piccolo, una riga
+MAX_SECRET_FILE_BYTES = 4096
+SECRET_FILE_FIELDS = ("rag_api_key", "audit_hmac_key", "database_password")
+
+
+def read_secret_file(path: Path, name: str) -> SecretStr:
+    """Legge un segreto da file (es. /run/secrets/rag_api_key). Gli errori non contengono mai
+    il valore, solo il percorso."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError as exc:
+        raise ValueError(f"{name}_FILE: {path} non leggibile ({exc.strerror})") from None
+    if len(data) > MAX_SECRET_FILE_BYTES:
+        raise ValueError(f"{name}_FILE: {path} troppo grande per essere un segreto")
+    value = data.decode("utf-8", errors="strict").strip()
+    if not value:
+        raise ValueError(f"{name}_FILE: {path} è vuoto")
+    return SecretStr(value)
+
+
+def _is_set(secret: SecretStr | None) -> bool:
+    return secret is not None and bool(secret.get_secret_value().strip())
+
+
+def _with_password(url: str, password: str) -> str:
+    """Inserisce la password (codificata per l'URL) in DATABASE_URL, che non deve averne."""
+    parts = urlsplit(url)
+    if parts.password is not None:
+        raise ValueError(
+            "DATABASE_URL contiene già una password: con DATABASE_PASSWORD(_FILE) va tolta dall'URL"
+        )
+    if not parts.username:
+        raise ValueError("DATABASE_URL senza utente: serve per usare DATABASE_PASSWORD(_FILE)")
+    host = parts.netloc.rsplit("@", 1)[-1]
+    netloc = f"{quote(parts.username, safe='')}:{quote(password, safe='')}@{host}"
+    return urlunsplit(parts._replace(netloc=netloc))
 
 
 def _strong_secret(secret: SecretStr | None, name: str) -> str:
@@ -86,6 +126,24 @@ class Settings(BaseSettings):
     jwt_public_key_file: Path = Path("secrets/public/jwt_public.pem")
     jwt_private_key_file: Path = Path("secrets/private/jwt_private.pem")
 
+    # Segreti da file (Fase 6.3): con <NOME>_FILE il valore si legge da un file, ad esempio un
+    # Docker secret in /run/secrets/. Così non compare tra le variabili d'ambiente del container
+    # (docker inspect, /proc/<pid>/environ, processi figli). Valore e file insieme = errore.
+    rag_api_key_file: Path | None = None
+    audit_hmac_key_file: Path | None = None
+    # Password del ruolo del database, se DATABASE_URL non la contiene (profilo staging)
+    database_password: SecretStr | None = None
+    database_password_file: Path | None = None
+
+    # development | staging (docker-compose.staging.yml). In staging: /docs e OpenAPI spente e
+    # identità solo da token (AUTH_MODE=jwt obbligatoria).
+    environment: Literal["development", "staging"] = "development"
+
+    # Strumenti sull'host (valutazione, test, script) e server MCP su stdio: dove raggiungono
+    # l'API. In staging https://localhost:8443 (Caddy) con la CA locale di Caddy in un file.
+    bussola_api_url: str = "http://localhost:8080"
+    bussola_api_ca_file: Path | None = None
+
     @field_validator("retrieval_max_distance", mode="before")
     @classmethod
     def _vuota_vuol_dire_spenta(cls, value: Any) -> Any:
@@ -99,6 +157,33 @@ class Settings(BaseSettings):
         if self.audit_question_days > self.audit_retention_days:
             raise ValueError("AUDIT_QUESTION_DAYS non può superare AUDIT_RETENTION_DAYS")
         return self
+
+    @model_validator(mode="after")
+    def _segreti_da_file(self) -> Self:
+        for name in SECRET_FILE_FIELDS:
+            path = getattr(self, f"{name}_file")
+            if path is None:
+                continue
+            if _is_set(getattr(self, name)):
+                raise ValueError(f"{name.upper()} e {name.upper()}_FILE insieme: usane uno solo")
+            setattr(self, name, read_secret_file(path, name.upper()))
+        secret = self.database_password
+        if secret is not None and secret.get_secret_value().strip():
+            self.database_url = _with_password(self.database_url, secret.get_secret_value().strip())
+        return self
+
+    @model_validator(mode="after")
+    def _staging_solo_con_token(self) -> Self:
+        if self.environment == "staging" and self.auth_mode != "jwt":
+            raise ValueError("ENVIRONMENT=staging richiede AUTH_MODE=jwt")
+        return self
+
+    def api_tls_verify(self) -> ssl.SSLContext | bool:
+        """Per httpx: con BUSSOLA_API_CA_FILE si fida SOLO della CA locale di Caddy (staging),
+        altrimenti usa le CA di sistema. La verifica del certificato non si spegne mai."""
+        if self.bussola_api_ca_file is None:
+            return True
+        return ssl.create_default_context(cafile=str(self.bussola_api_ca_file))
 
     def api_key(self) -> str:
         """Restituisce la chiave dell'API o si ferma subito (fail fast) se manca o è debole."""

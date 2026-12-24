@@ -57,7 +57,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.store = get_store(settings)
     app.state.llm = get_chat_model(settings)
     log.info(
-        "Bussola API pronta (llm=%s/%s, embedding=%s, identità=%s)",
+        "Bussola API pronta (ambiente=%s, llm=%s/%s, embedding=%s, identità=%s)",
+        settings.environment,
         settings.llm_provider,
         settings.llm_model,
         settings.embedding_model,
@@ -66,8 +67,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
+# Fase 6.4: in staging niente /docs, /redoc e /openapi.json. La documentazione interattiva
+# descrive ogni endpoint e parametro: utile in sviluppo, superflua per chi attacca il servizio.
+DOCS = settings.environment == "development"
 # Versione letta da pyproject.toml (pacchetto installato): una sola fonte da tenere allineata
-app = FastAPI(title="Bussola API", version=version("bussola"), lifespan=lifespan)
+app = FastAPI(
+    title="Bussola API",
+    version=version("bussola"),
+    lifespan=lifespan,
+    docs_url="/docs" if DOCS else None,
+    redoc_url="/redoc" if DOCS else None,
+    openapi_url="/openapi.json" if DOCS else None,
+)
 # Primo controllo, prima ancora della chiave: un corpo enorme non arriva nemmeno a FastAPI
 app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_bytes)
 # Aggiunto per ultimo = il più esterno: registra anche i 413 qui sopra e gli errori non gestiti

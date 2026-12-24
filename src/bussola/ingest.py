@@ -32,6 +32,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pypdf import PdfReader
 
 from bussola.config import CLEARANCE_LEVELS, Settings, get_settings
+from bussola.observability import configure_logging
 from bussola.vectorstore import get_store
 
 log = logging.getLogger("bussola.ingest")
@@ -246,11 +247,9 @@ def main() -> None:
     )
     args = parser.parse_args()
     settings = get_settings()
-    logging.basicConfig(
-        level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s"
-    )
-    # Le librerie HTTP loggano ogni chiamata a Ollama: le teniamo silenziose.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # testo dall'host, JSON nel container (LOG_FORMAT); httpx resta silenzioso (una riga per
+    # ogni chiamata a Ollama)
+    configure_logging(settings.log_level, settings.log_format)
     ingest(args.path, settings, force=args.force)
 
 

@@ -1,0 +1,124 @@
+# docker-compose.staging.yml
+# Profilo STAGING locale (Fase 6.2-6.4). Si usa sempre sopra il file base:
+#   bash scripts/staging.sh up -d --build
+#   (= docker compose -f docker-compose.yml -f docker-compose.staging.yml up -d --build)
+# Rispetto allo sviluppo:
+# - un solo punto d'ingresso: Caddy in HTTPS su https://localhost:8443 (rag-api su /, mcp-server
+#   su /mcp); nessun'altra porta sull'host (Postgres 5433, Ollama 11434, API 8080, MCP 8000);
+# - segreti come Docker secrets in /run/secrets (file 0400 dell'utente del servizio) e non come
+#   variabili d'ambiente: non compaiono in "docker inspect" né nell'ambiente dei processi;
+# - identità solo da token (AUTH_MODE=jwt), /docs e OpenAPI spente, log JSON di API e job;
+# - Langflow escluso (profilo "lab").
+# Stesso progetto e stessi volumi dello sviluppo: lo staging SOSTITUISCE lo stack di sviluppo.
+# Richiede Docker Compose con !reset (2.24 o successiva).
+
+services:
+  postgres:
+    environment:
+      # le password arrivano da file; i valori in chiaro ereditati dal file base vengono tolti
+      POSTGRES_PASSWORD: !reset null
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      API_DB_PASSWORD: !reset null
+      API_DB_PASSWORD_FILE: /run/secrets/api_db_password
+      INGEST_DB_PASSWORD: !reset null
+      INGEST_DB_PASSWORD_FILE: /run/secrets/ingest_db_password
+      AUDIT_DB_PASSWORD: !reset null
+      AUDIT_DB_PASSWORD_FILE: /run/secrets/audit_db_password
+    secrets:
+      # uid 999 = utente "postgres" dell'immagine (Debian)
+      - { source: postgres_password, uid: "999", gid: "999", mode: 0400 }
+      - { source: api_db_password, uid: "999", gid: "999", mode: 0400 }
+      - { source: ingest_db_password, uid: "999", gid: "999", mode: 0400 }
+      - { source: audit_db_password, uid: "999", gid: "999", mode: 0400 }
+    ports: !reset []
+
+  ollama:
+    ports: !reset []
+
+  rag-api:
+    environment:
+      ENVIRONMENT: staging
+      AUTH_MODE: jwt
+      LOG_FORMAT: json
+      # stesso ruolo del file base, ma la password è un Docker secret (inserita da config.py)
+      DATABASE_URL: postgresql+psycopg://bussola_api@postgres:5432/${POSTGRES_DB}
+      DATABASE_PASSWORD_FILE: /run/secrets/api_db_password
+      RAG_API_KEY: !reset null
+      RAG_API_KEY_FILE: /run/secrets/rag_api_key
+      AUDIT_HMAC_KEY: !reset null
+      AUDIT_HMAC_KEY_FILE: /run/secrets/audit_hmac_key
+    secrets:
+      # uid 10001 = utente "appuser" dell'immagine (Dockerfile)
+      - { source: api_db_password, uid: "10001", gid: "10001", mode: 0400 }
+      - { source: rag_api_key, uid: "10001", gid: "10001", mode: 0400 }
+      - { source: audit_hmac_key, uid: "10001", gid: "10001", mode: 0400 }
+    ports: !reset []
+
+  mcp-server:
+    environment:
+      AUTH_MODE: jwt
+      RAG_API_KEY: !reset null
+      RAG_API_KEY_FILE: /run/secrets/rag_api_key
+      # dietro Caddy le pagine che chiamano il server arrivano da https://localhost:8443
+      MCP_ALLOWED_ORIGINS: https://localhost:*,https://127.0.0.1:*
+    secrets:
+      - { source: rag_api_key, uid: "10001", gid: "10001", mode: 0400 }
+    ports: !reset []
+
+  caddy:
+    # Unico servizio pubblicato. Versione fissata come le altre immagini.
+    image: caddy:2.11.7
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # CA locale e certificati: se il volume viene cancellato la CA cambia e va ricopiata
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      rag-api:
+        condition: service_healthy
+      mcp-server:
+        condition: service_healthy
+
+  langflow:
+    # laboratorio della Fase 3: fuori dallo staging (usa gli header X-User-*, non il token)
+    profiles: ["lab"]
+
+  ingest:
+    environment:
+      LOG_FORMAT: json
+      DATABASE_URL: postgresql+psycopg://bussola_ingest@postgres:5432/${POSTGRES_DB}
+      DATABASE_PASSWORD_FILE: /run/secrets/ingest_db_password
+    secrets:
+      - { source: ingest_db_password, uid: "10001", gid: "10001", mode: 0400 }
+
+  audit-job:
+    environment:
+      LOG_FORMAT: json
+      DATABASE_URL: postgresql+psycopg://bussola_audit@postgres:5432/${POSTGRES_DB}
+      DATABASE_PASSWORD_FILE: /run/secrets/audit_db_password
+    secrets:
+      - { source: audit_db_password, uid: "10001", gid: "10001", mode: 0400 }
+
+secrets:
+  # Sorgente "environment": Compose legge il valore dalle variabili del .env e lo copia in un file
+  # del container con proprietario e permessi indicati sopra (con la sorgente "file" uid e mode
+  # verrebbero ignorati). In produzione i valori starebbero in un vault (Key Vault, Secrets Manager).
+  postgres_password:
+    environment: POSTGRES_PASSWORD
+  api_db_password:
+    environment: API_DB_PASSWORD
+  ingest_db_password:
+    environment: INGEST_DB_PASSWORD
+  audit_db_password:
+    environment: AUDIT_DB_PASSWORD
+  rag_api_key:
+    environment: RAG_API_KEY
+  audit_hmac_key:
+    environment: AUDIT_HMAC_KEY
+
+volumes:
+  caddy_data:
+  caddy_config:

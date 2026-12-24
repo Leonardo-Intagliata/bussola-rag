@@ -1,0 +1,50 @@
+# infra/caddy/Caddyfile
+# HTTPS dello staging locale (Fase 6.2): unico punto d'ingresso, https://localhost:8443.
+# rag-api e mcp-server non hanno porte sull'host: si raggiungono solo passando da qui.
+{
+	# In Docker Caddy non può installare la sua CA nel sistema (e non serve): la root si copia
+	# in secrets/caddy_root.crt e la usano solo i client che la indicano (BUSSOLA_API_CA_FILE).
+	skip_install_trust
+	# Solo la porta 8443: nessun redirect HTTP -> HTTPS sulla porta 80
+	auto_https disable_redirects
+	# Se un servizio interno non risponde (502) Caddy registra la richiesta con i suoi header:
+	# Authorization è già oscurato di default, la chiave dell'API va tolta qui
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>headers>X-Api-Key delete
+			}
+		}
+	}
+	servers {
+		# HTTP/3 usa UDP, che non è pubblicato: Caddy non lo annuncia ai client
+		protocols h1 h2
+	}
+}
+
+localhost:8443 {
+	# Certificato dalla CA interna di Caddy (attendibile solo localmente), non da Let's Encrypt
+	tls internal
+
+	# Nessun corpo enorme verso i servizi interni (l'API ha comunque il suo limite, 413)
+	request_body {
+		max_size 1MB
+	}
+
+	# Server MCP (Streamable HTTP). mcp-server controlla l'header Host: localhost:8443 è ammesso
+	handle /mcp* {
+		reverse_proxy mcp-server:8000
+	}
+
+	# Tutto il resto all'API
+	handle {
+		reverse_proxy rag-api:8080
+	}
+
+	# Non dichiarare il software del server
+	header -Server
+
+	# Niente "log" di accesso qui: rag-api registra già ogni richiesta (JSON, con request_id),
+	# e il log di Caddy conterrebbe l'header X-API-Key in chiaro.
+}

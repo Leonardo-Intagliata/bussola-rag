@@ -1,6 +1,6 @@
 """Test end-to-end su rag-api in esecuzione (docker compose up -d rag-api).
 
-Se l'API non risponde su localhost:8080 i test vengono saltati (skip), non falliti.
+Se l'API non risponde su BUSSOLA_API_URL i test vengono saltati (skip), non falliti.
 L'identità segue AUTH_MODE del .env, lo stesso che legge rag-api: header X-User-* oppure un
 token firmato con la chiave privata dell'host (fase 6.1). I test "jwt" girano solo in quel caso.
 """
@@ -18,7 +18,10 @@ from bussola.auth import identity_headers, issue_token, load_private_key
 from bussola.config import CLEARANCE_LEVELS, get_settings
 from bussola.rag import DEFAULT_OFFICE, NOT_FOUND_SENTENCE, OFFICES
 
-API_URL = "http://localhost:8080"
+# BUSSOLA_API_URL del .env: http://localhost:8080 in sviluppo, https://localhost:8443 in staging
+# (Caddy, con la sua CA locale in BUSSOLA_API_CA_FILE)
+API_URL = get_settings().bussola_api_url
+VERIFY = get_settings().api_tls_verify()
 
 pytestmark = pytest.mark.integration
 
@@ -87,11 +90,11 @@ def is_allowed(source: str, departments: tuple[str, ...], clearance: str) -> boo
 @pytest.fixture(scope="module")
 def client() -> Iterator[httpx.Client]:
     try:
-        httpx.get(f"{API_URL}/health", timeout=3).raise_for_status()
+        httpx.get(f"{API_URL}/health", timeout=3, verify=VERIFY).raise_for_status()
     except httpx.HTTPError:
-        pytest.skip("rag-api non raggiungibile su localhost:8080 (docker compose up -d rag-api)")
+        pytest.skip(f"rag-api non raggiungibile su {API_URL} (docker compose up -d rag-api)")
     headers = {"X-API-Key": get_settings().api_key()}
-    with httpx.Client(base_url=API_URL, headers=headers, timeout=180) as c:
+    with httpx.Client(base_url=API_URL, headers=headers, timeout=180, verify=VERIFY) as c:
         yield c
 
 
@@ -263,7 +266,7 @@ def test_ogni_risposta_ha_x_request_id(client: httpx.Client) -> None:
 
 
 def test_metrics_richiede_la_chiave_e_conta_le_ricerche(client: httpx.Client) -> None:
-    assert httpx.get(f"{API_URL}/metrics", timeout=5).status_code == 401
+    assert httpx.get(f"{API_URL}/metrics", timeout=5, verify=VERIFY).status_code == 401
     search(client, "Come configuro la VPN?", ("it",), "pubblico")
     response = client.get("/metrics", headers=user_headers(("it",), "pubblico"))
     assert response.status_code == 200
@@ -351,3 +354,30 @@ def test_jwt_chiave_api_controllata_prima_del_token(client: httpx.Client) -> Non
     )
     assert response.status_code == 401
     assert response.json()["detail"] == "API key non valida"
+
+
+# --- profilo staging (fase 6.2-6.4: si attivano se BUSSOLA_API_URL è https) -----------------------
+solo_staging = pytest.mark.skipif(
+    not API_URL.startswith("https://"), reason="solo con il profilo staging (Caddy in HTTPS)"
+)
+
+
+@solo_staging
+def test_staging_api_non_raggiungibile_in_http() -> None:
+    """In staging solo Caddy è pubblicato: rag-api e mcp-server non hanno porte sull'host."""
+    for url in ("http://localhost:8080/health", "http://localhost:8000/mcp"):
+        with pytest.raises(httpx.TransportError):
+            httpx.get(url, timeout=3)
+
+
+@solo_staging
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+def test_staging_documentazione_spenta(client: httpx.Client, path: str) -> None:
+    assert client.get(path).status_code == 404
+
+
+@solo_staging
+def test_staging_certificato_verificato_solo_con_la_ca_di_caddy() -> None:
+    """Senza la CA locale il certificato non è attendibile: niente verify=False nei client."""
+    with pytest.raises(httpx.ConnectError):
+        httpx.get(f"{API_URL}/health", timeout=3, verify=True)
