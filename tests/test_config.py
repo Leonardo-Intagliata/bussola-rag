@@ -1,6 +1,8 @@
 # tests/test_config.py
 """Test della configurazione: segreti obbligatori, soglia "vuota = spenta", retention coerente,
-modalità dell'identità (fase 6.1)."""
+modalità dell'identità (fase 6.1), segreti da file e profilo staging (fasi 6.3 e 6.4)."""
+
+from pathlib import Path
 
 import pytest
 
@@ -89,3 +91,73 @@ def test_modalita_identita_sconosciuta_blocca_l_avvio(mode: str) -> None:
 def test_durata_massima_dei_token_limitata(minutes: int) -> None:
     with pytest.raises(ValueError):
         settings(jwt_max_ttl_minutes=minutes)
+
+
+# --- segreti da file e profilo staging (fase 6.3, 6.4) -------------------------------------------
+def _file(tmp_path: Path, nome: str, contenuto: str) -> Path:
+    percorso = tmp_path / nome
+    percorso.write_text(contenuto, encoding="utf-8")
+    return percorso
+
+
+def test_segreti_letti_da_file(tmp_path: Path) -> None:
+    s = settings(
+        rag_api_key_file=_file(tmp_path, "rag_api_key", API_KEY + "\n"),
+        audit_hmac_key_file=_file(tmp_path, "audit_hmac_key", AUDIT_KEY + "\n"),
+    )
+    assert s.api_key() == API_KEY  # l'a capo finale (tipico di "echo >") viene tolto
+    assert s.audit_key() == AUDIT_KEY.encode()
+    assert API_KEY not in repr(s) and AUDIT_KEY not in repr(s)
+
+
+def test_valore_e_file_insieme_bloccano_l_avvio(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="RAG_API_KEY e RAG_API_KEY_FILE insieme"):
+        settings(rag_api_key=API_KEY, rag_api_key_file=_file(tmp_path, "k", API_KEY))
+
+
+def test_file_mancante_errore_senza_il_valore(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="non leggibile"):
+        settings(audit_hmac_key_file=tmp_path / "manca")
+
+
+def test_file_vuoto_rifiutato(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="vuoto"):
+        settings(rag_api_key_file=_file(tmp_path, "k", "  \n"))
+
+
+def test_password_del_database_inserita_nell_url(tmp_path: Path) -> None:
+    s = settings(
+        database_url="postgresql+psycopg://bussola_api@postgres:5432/bussola",
+        database_password_file=_file(tmp_path, "api_db_password", "p@ss:w/rd#1\n"),
+    )
+    # caratteri speciali codificati: l'URL resta valido qualunque sia la password
+    assert (
+        s.database_url
+        == "postgresql+psycopg://bussola_api:p%40ss%3Aw%2Frd%231@postgres:5432/bussola"
+    )
+    assert s.psycopg_dsn.startswith("postgresql://bussola_api:p%40ss")
+
+
+def test_password_doppia_rifiutata() -> None:
+    with pytest.raises(ValueError, match="contiene già una password"):
+        settings(
+            database_url="postgresql+psycopg://bussola_api:vecchia@postgres:5432/bussola",
+            database_password="nuova",
+        )
+
+
+def test_senza_password_separata_url_invariato() -> None:
+    url = "postgresql+psycopg://bussola:segreta@localhost:5433/bussola"
+    assert settings(database_url=url).database_url == url
+
+
+def test_staging_richiede_il_token() -> None:
+    with pytest.raises(ValueError, match="AUTH_MODE=jwt"):
+        settings(environment="staging", auth_mode="headers")
+    assert settings(environment="staging", auth_mode="jwt").environment == "staging"
+
+
+def test_verifica_tls_predefinita_e_ca_mancante(tmp_path: Path) -> None:
+    assert settings().api_tls_verify() is True
+    with pytest.raises(FileNotFoundError):
+        settings(bussola_api_ca_file=tmp_path / "manca.crt").api_tls_verify()

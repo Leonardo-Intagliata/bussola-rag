@@ -72,7 +72,8 @@ def cerca(client: httpx.Client, domanda: str, utente: dict[str, Any]) -> list[di
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Calibra la soglia di distanza del retrieval")
-    parser.add_argument("--api-url", default="http://localhost:8080")
+    # predefinito: BUSSOLA_API_URL del .env (in staging https://localhost:8443, via Caddy)
+    parser.add_argument("--api-url", default=None)
     args = parser.parse_args()
 
     settings = get_settings()
@@ -91,7 +92,10 @@ def main() -> None:
     mancanti: list[str] = []  # fonte attesa non tra i primi k
 
     with httpx.Client(
-        base_url=args.api_url, headers={"X-API-Key": settings.api_key()}, timeout=60
+        base_url=args.api_url or settings.bussola_api_url,
+        headers={"X-API-Key": settings.api_key()},
+        timeout=60,
+        verify=settings.api_tls_verify(),  # CA locale di Caddy in staging (BUSSOLA_API_CA_FILE)
     ) as client:
         for i, domanda in enumerate(FUORI_TEMA, start=1):
             risultati = cerca(client, domanda, PROFILO_AMPIO)

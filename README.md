@@ -303,6 +303,24 @@ curl -s -X POST http://localhost:8080/search \
 - **Equivalente in produzione:** il token lo emette l'identity provider (Entra ID, Cognito, Keycloak) e l'API ne scarica la chiave pubblica; la verifica nell'API resta la stessa.
 - `run_eval.py`, `calibra_soglia.py` e i test di integrazione seguono `AUTH_MODE` del `.env`: in modalità jwt firmano un token di 5 minuti per ogni profilo. Langflow (laboratorio della Fase 3) usa ancora gli header e funziona solo con `AUTH_MODE=headers`.
 
+### Staging locale: HTTPS, segreti e profilo dedicato (Fase 6.2–6.4)
+
+`docker-compose.staging.yml` si applica sopra il file base e sostituisce lo stack di sviluppo (stesso progetto, stessi volumi). Lo script `scripts/staging.sh` evita di ripetere i due `-f`.
+
+```bash
+# nel .env: AUTH_MODE=jwt, BUSSOLA_API_URL=https://localhost:8443, BUSSOLA_API_CA_FILE=secrets/caddy_root.crt
+bash scripts/staging.sh up -d --build
+bash scripts/staging.sh cp caddy:/data/caddy/pki/authorities/local/root.crt secrets/caddy_root.crt
+curl -s --cacert secrets/caddy_root.crt https://localhost:8443/health
+uv run pytest -q -m integration          # stessi test, via HTTPS, più quelli dello staging
+# ritorno allo sviluppo: nel .env commenta BUSSOLA_API_URL e BUSSOLA_API_CA_FILE, poi
+docker compose up -d --remove-orphans postgres ollama rag-api mcp-server
+```
+
+- **Un solo punto d'ingresso:** Caddy (`infra/caddy/Caddyfile`) pubblica solo `127.0.0.1:8443` in HTTPS con la sua CA interna (`tls internal`): `/` va a `rag-api`, `/mcp` a `mcp-server`. API, MCP, Postgres e Ollama non hanno porte sull'host. La CA non viene installata in Windows: la usano solo i client che la indicano (`curl --cacert`, `BUSSOLA_API_CA_FILE` per valutazione, test e Claude Desktop), e la verifica del certificato non si spegne mai. Il log di accesso di Caddy è disattivato (le richieste le registra già `rag-api`) e dai suoi log di errore viene tolto l'header `X-API-Key`, che altrimenti comparirebbe in chiaro a ogni 502.
+- **Segreti come Docker secrets:** chiave dell'API, segreto dell'audit e password dei ruoli arrivano in `/run/secrets/` come file `0400` dell'utente del servizio, non come variabili d'ambiente (non compaiono in `docker inspect`). Il codice li legge con la convenzione `<VARIABILE>_FILE` dell'immagine di Postgres; la password del database non è più dentro `DATABASE_URL`. I valori arrivano dal `.env` (sorgente `environment` dei secrets di Compose): in produzione starebbero in Key Vault o Secrets Manager.
+- **Profilo:** `ENVIRONMENT=staging` spegne `/docs`, `/redoc` e `/openapi.json` e rifiuta l'avvio se `AUTH_MODE` non è `jwt`; log JSON anche per `ingest` e `audit-job`; Langflow escluso.
+
 ---
 
 
@@ -346,7 +364,8 @@ curl -s -X POST http://localhost:8080/search \
 - **Latenza su CPU:** p50 18 s e p95 41 s con il modello locale; non è confrontabile con l'obiettivo di produzione (p95 < 6 s), che richiede un LLM in cloud o una GPU.
 - **Modello da 4B:** in 5 domande su 40 la risposta è corretta ma omette un dettaglio. Il report si rigenera con un modello diverso cambiando solo il `.env`.
 - **Job di conservazione non pianificato** e limiti delle richieste validi per un solo processo (vedi sopra).
-- **`/docs` (Swagger) è aperta** in sviluppo: da disattivare o proteggere in produzione.
+- **`/docs` (Swagger) è aperta in sviluppo;** nel profilo staging è spenta insieme a `/redoc` e `/openapi.json`.
+- **Log del server MCP in testo** anche in staging (API, `ingest` e `audit-job` sono JSON).
 
 
 ---
@@ -361,6 +380,7 @@ bussola-rag/
 │   ├── workflows/ci.yml          # CI: ruff, unit test, test MCP, build delle immagini
 │   └── dependabot.yml            # aggiornamenti di GitHub Actions e immagini Docker
 ├── docker-compose.yml
+├── docker-compose.staging.yml    # profilo staging: Caddy HTTPS, Docker secrets, solo token
 ├── secrets/                      # chiavi e token JWT, esclusa da git e dalle immagini
 ├── Dockerfile                    # immagine di rag-api e dei job ingest e audit-job
 ├── pyproject.toml / uv.lock
@@ -368,6 +388,7 @@ bussola-rag/
 ├── infra/postgres/migrations/    # modifiche da applicare a un database già esistente
 ├── infra/postgres/indexes.sql    # indici HNSW e sui metadati (dopo la prima ingestione)
 ├── infra/postgres/monitoring.sql # query di monitoraggio sul registro di audit
+├── infra/caddy/Caddyfile         # HTTPS dello staging (tls internal, unico punto d'ingresso)
 ├── data/raw/<reparto>/<riservatezza>/   # documenti sorgente sintetici
 ├── data/revisioni/               # revisioni successive, per provare l'aggiornamento
 ├── src/bussola/
@@ -388,6 +409,7 @@ bussola-rag/
 │   └── tests/
 ├── scripts/
 │   ├── emetti_token.py           # chiavi RSA e token JWT (solo sull'host)
+│   ├── staging.sh                # docker compose con il profilo staging
 │   ├── calibra_soglia.py         # misura le distanze sul golden set e suggerisce la soglia
 │   └── registra_claude_desktop.py
 ├── flows/                        # flussi Langflow esportati in JSON

@@ -10,25 +10,34 @@ import argparse
 import json
 import logging
 import re
+import ssl
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Fase 6.1: token dell'utente emesso sull'host con "uv run python scripts/emetti_token.py mcp".
 # Sull'host (Claude Desktop, stdio) il percorso è relativo al repository; nel container il compose
 # passa MCP_TOKEN_FILE e monta la cartella secrets/mcp in sola lettura.
-DEFAULT_TOKEN_FILE = Path(__file__).resolve().parent.parent / "secrets" / "mcp" / "mcp_token.jwt"
+# Radice del repository: i percorsi relativi del .env (CA di Caddy, token) partono da qui, così
+# valgono sia per gli script lanciati dalla radice sia per questo server, avviato in mcp_server/.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_TOKEN_FILE = REPO_ROOT / "secrets" / "mcp" / "mcp_token.jwt"
 RINNOVO_TOKEN = "uv run python scripts/emetti_token.py mcp"
 # Token compatto JWS: tre parti base64url separate da punti (niente spazi né a capo negli header)
 _TOKEN_JWS = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 MAX_TOKEN_BYTES = 8192
+MAX_SECRET_FILE_BYTES = 4096
+
+
+def _percorso(path: Path) -> Path:
+    return path if path.is_absolute() else REPO_ROOT / path
 
 
 class Settings(BaseSettings):
@@ -37,9 +46,14 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=("../.env", ".env"), extra="ignore")
 
     bussola_api_url: str = "http://localhost:8080"
-    # Obbligatoria e senza valore predefinito: se manca, il server non parte (fail fast)
-    # invece di avviarsi e fallire più tardi con un 401. SecretStr la nasconde da log e repr.
-    rag_api_key: SecretStr
+    # Staging sull'host (stdio): https://localhost:8443 e la CA locale di Caddy in questo file.
+    # Nel container il server parla con rag-api sulla rete interna, in HTTP, e non serve.
+    bussola_api_ca_file: Path | None = None
+    # Obbligatoria: RAG_API_KEY oppure, in staging, RAG_API_KEY_FILE (Docker secret). Se manca,
+    # il server non parte (fail fast) invece di fallire più tardi con un 401.
+    # SecretStr la nasconde da log e repr.
+    rag_api_key: SecretStr | None = None
+    rag_api_key_file: Path | None = None
     # Identità verso l'API, con la stessa AUTH_MODE di rag-api.
     # headers = SVILUPPO: identità fissa qui sotto, inviata negli header X-User-*.
     # jwt = token firmato letto da mcp_token_file a OGNI richiesta, così si rinnova senza
@@ -60,12 +74,35 @@ class Settings(BaseSettings):
     api_timeout_s: float = 180.0
     log_level: str = "INFO"
 
-    @field_validator("rag_api_key")
-    @classmethod
-    def _chiave_non_vuota(cls, valore: SecretStr) -> SecretStr:
-        if not valore.get_secret_value().strip():
-            raise ValueError("RAG_API_KEY è vuota")
-        return valore
+    @model_validator(mode="after")
+    def _chiave_api(self) -> Self:
+        def presente(valore: SecretStr | None) -> bool:
+            return valore is not None and bool(valore.get_secret_value().strip())
+
+        if self.rag_api_key_file is not None:
+            if presente(self.rag_api_key):
+                raise ValueError("RAG_API_KEY e RAG_API_KEY_FILE insieme: usane uno solo")
+            self.rag_api_key = _segreto_da_file(_percorso(self.rag_api_key_file))
+        if not presente(self.rag_api_key):
+            raise ValueError("RAG_API_KEY (o RAG_API_KEY_FILE) mancante o vuota")
+        return self
+
+    def chiave_api(self) -> str:
+        assert self.rag_api_key is not None  # garantito da _chiave_api
+        return self.rag_api_key.get_secret_value().strip()
+
+
+def _segreto_da_file(path: Path) -> SecretStr:
+    """Docker secret (es. /run/secrets/rag_api_key). Negli errori il percorso, mai il valore."""
+    try:
+        with path.open("rb") as f:
+            data = f.read(MAX_SECRET_FILE_BYTES + 1)
+    except OSError as exc:
+        raise ValueError(f"RAG_API_KEY_FILE: {path} non leggibile ({exc.strerror})") from None
+    valore = data.decode("utf-8", errors="replace").strip()
+    if len(data) > MAX_SECRET_FILE_BYTES or not valore:
+        raise ValueError(f"RAG_API_KEY_FILE: {path} vuoto o troppo grande")
+    return SecretStr(valore)
 
 
 settings = Settings()
@@ -109,7 +146,7 @@ class TokenNonDisponibile(Exception):
 def _read_token() -> str:
     """Rilegge il token a ogni chiamata: dopo un rinnovo vale subito, senza riavvii."""
     try:
-        with settings.mcp_token_file.open("rb") as f:
+        with _percorso(settings.mcp_token_file).open("rb") as f:
             data = f.read(MAX_TOKEN_BYTES + 1)
     except OSError as exc:
         raise TokenNonDisponibile(f"file non leggibile ({exc.strerror})") from None
@@ -120,7 +157,7 @@ def _read_token() -> str:
 
 
 def _headers() -> dict[str, str]:
-    headers = {"X-API-Key": settings.rag_api_key.get_secret_value()}
+    headers = {"X-API-Key": settings.chiave_api()}
     if settings.auth_mode == "jwt":
         headers["Authorization"] = f"Bearer {_read_token()}"
     else:
@@ -130,10 +167,31 @@ def _headers() -> dict[str, str]:
     return headers
 
 
+CA_CADDY = (
+    "copia la CA di Caddy con: bash scripts/staging.sh cp "
+    "caddy:/data/caddy/pki/authorities/local/root.crt secrets/caddy_root.crt"
+)
+
+
+class CANonDisponibile(Exception):
+    """BUSSOLA_API_CA_FILE indicato ma non leggibile o non valido."""
+
+
+def _verifica_tls() -> ssl.SSLContext | bool:
+    """Con BUSSOLA_API_CA_FILE si fida solo della CA di Caddy; la verifica non si spegne mai."""
+    if settings.bussola_api_ca_file is None:
+        return True
+    percorso = _percorso(settings.bussola_api_ca_file)
+    try:
+        return ssl.create_default_context(cafile=str(percorso))
+    except (OSError, ssl.SSLError) as exc:
+        raise CANonDisponibile(f"{percorso}: {exc}") from None
+
+
 async def _call_api(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
     """Chiama l'API di Bussola e restituisce il JSON. Solleva httpx.HTTPError in caso di errore."""
     async with httpx.AsyncClient(
-        base_url=settings.bussola_api_url, timeout=settings.api_timeout_s
+        base_url=settings.bussola_api_url, timeout=settings.api_timeout_s, verify=_verifica_tls()
     ) as client:
         resp = await client.request(method, path, json=payload, headers=_headers())
         resp.raise_for_status()
@@ -154,9 +212,17 @@ def _messaggio_errore(path: str, exc: httpx.HTTPError) -> str:
         if code == 401:
             # Il 401 del token ha "WWW-Authenticate: Bearer" (RFC 6750), quello della chiave no
             if exc.response.headers.get("WWW-Authenticate", "").lower().startswith("bearer"):
+                if settings.auth_mode != "jwt":
+                    # l'API vuole il token ma questo server manda ancora gli header X-User-*:
+                    # succede se si cambia AUTH_MODE nel .env senza riavviare il client MCP
+                    return (
+                        "Bussola API richiede il token dell'utente (AUTH_MODE=jwt), ma questo "
+                        "server MCP è in modalità header: imposta AUTH_MODE=jwt nel .env e "
+                        "riavvia il client."
+                    )
                 return (
-                    "Bussola API ha rifiutato il token dell'utente (401): probabilmente è "
-                    f"scaduto. Va rinnovato sul PC con: {RINNOVO_TOKEN}"
+                    "Bussola API ha rifiutato il token dell'utente (401): è scaduto o non più "
+                    f"valido. Va rinnovato sul PC con: {RINNOVO_TOKEN}"
                 )
             return "Bussola API ha rifiutato la chiave (401): controlla RAG_API_KEY."
         if code in (429, 503):
@@ -166,12 +232,18 @@ def _messaggio_errore(path: str, exc: httpx.HTTPError) -> str:
                 f"riprova tra {attesa} secondi, senza ripetere subito la stessa chiamata."
             )
         return f"Bussola API ha risposto con errore {code}."
+    if isinstance(exc, httpx.ConnectError) and "CERTIFICATE_VERIFY_FAILED" in str(exc):
+        log.error("API %s: certificato TLS non attendibile (%s)", path, exc)
+        return f"Il certificato HTTPS di Bussola API non è attendibile: {CA_CADDY}"
     log.error("API %s non raggiungibile: %s", path, exc)
     return "Bussola API non è raggiungibile in questo momento."
 
 
-def _messaggio_token(exc: TokenNonDisponibile) -> str:
-    # il contenuto del file non finisce mai nei log: solo il percorso e il motivo
+def _messaggio_configurazione(exc: TokenNonDisponibile | CANonDisponibile) -> str:
+    # il contenuto dei file non finisce mai nei log: solo il percorso e il motivo
+    if isinstance(exc, CANonDisponibile):
+        log.error("CA di Caddy non utilizzabile: %s", exc)
+        return f"La CA HTTPS di Bussola (BUSSOLA_API_CA_FILE) non è leggibile: {CA_CADDY}"
     log.error("Token MCP non disponibile in %s: %s", settings.mcp_token_file, exc)
     return f"Token dell'utente mancante o non valido. Va emesso sul PC con: {RINNOVO_TOKEN}"
 
@@ -181,8 +253,8 @@ async def _post(path: str, payload: dict[str, Any]) -> Any:
         return await _call_api("POST", path, payload)
     except httpx.HTTPError as exc:
         raise ToolError(_messaggio_errore(path, exc)) from exc
-    except TokenNonDisponibile as exc:
-        raise ToolError(_messaggio_token(exc)) from exc
+    except (TokenNonDisponibile, CANonDisponibile) as exc:
+        raise ToolError(_messaggio_configurazione(exc)) from exc
 
 
 async def _get(path: str) -> Any:
@@ -190,8 +262,8 @@ async def _get(path: str) -> Any:
         return await _call_api("GET", path)
     except httpx.HTTPError as exc:
         raise ResourceError(_messaggio_errore(path, exc)) from exc
-    except TokenNonDisponibile as exc:
-        raise ResourceError(_messaggio_token(exc)) from exc
+    except (TokenNonDisponibile, CANonDisponibile) as exc:
+        raise ResourceError(_messaggio_configurazione(exc)) from exc
 
 
 # "<documento", "</documento", "< / Documento"...: qualsiasi forma che apra o chiuda il delimitatore

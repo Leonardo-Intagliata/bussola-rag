@@ -283,9 +283,16 @@ def _errore_401(headers: dict[str, str]) -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError("401", request=request, response=response)
 
 
-def test_401_del_token_suggerisce_il_rinnovo() -> None:
+def test_401_del_token_suggerisce_il_rinnovo(modalita_jwt: Path) -> None:
     messaggio = server._messaggio_errore("/search", _errore_401({"WWW-Authenticate": "Bearer"}))
     assert "token" in messaggio and server.RINNOVO_TOKEN in messaggio
+
+
+def test_401_del_token_in_modalita_header_suggerisce_auth_mode() -> None:
+    """API già in jwt, server MCP ancora in modalità header (client non riavviato)."""
+    messaggio = server._messaggio_errore("/search", _errore_401({"WWW-Authenticate": "Bearer"}))
+    assert "AUTH_MODE=jwt" in messaggio and "riavvia" in messaggio
+    assert server.RINNOVO_TOKEN not in messaggio
 
 
 def test_401_della_chiave_resta_distinto() -> None:
@@ -296,3 +303,55 @@ def test_401_della_chiave_resta_distinto() -> None:
 def test_settings_modalita_non_valida() -> None:
     with pytest.raises(ValidationError):
         server.Settings(_env_file=None, rag_api_key="x", auth_mode="token")
+
+
+# --- segreti da file e HTTPS (fase 6.3, 6.2) ------------------------------------------------------
+def test_chiave_api_da_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RAG_API_KEY", raising=False)
+    segreto = tmp_path / "rag_api_key"
+    segreto.write_text("chiave-dal-file\n", encoding="utf-8")  # l'a capo finale viene tolto
+    impostazioni = server.Settings(_env_file=None, rag_api_key_file=segreto)
+    assert impostazioni.chiave_api() == "chiave-dal-file"
+    assert "chiave-dal-file" not in repr(impostazioni)
+
+
+def test_chiave_api_e_file_insieme_rifiutati(tmp_path: Path) -> None:
+    segreto = tmp_path / "rag_api_key"
+    segreto.write_text("chiave-dal-file", encoding="utf-8")
+    with pytest.raises(ValidationError, match="insieme"):
+        server.Settings(_env_file=None, rag_api_key="x", rag_api_key_file=segreto)
+
+
+@pytest.mark.parametrize("contenuto", [None, b"", b"   \n"])
+def test_file_della_chiave_mancante_o_vuoto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contenuto: bytes | None
+) -> None:
+    monkeypatch.delenv("RAG_API_KEY", raising=False)
+    segreto = tmp_path / "rag_api_key"
+    if contenuto is not None:
+        segreto.write_bytes(contenuto)
+    with pytest.raises(ValidationError):
+        server.Settings(_env_file=None, rag_api_key_file=segreto)
+
+
+def test_percorsi_relativi_partono_dalla_radice_del_repository(tmp_path: Path) -> None:
+    assert server._percorso(Path("secrets/caddy_root.crt")) == (
+        server.REPO_ROOT / "secrets" / "caddy_root.crt"
+    )
+    # tmp_path è assoluto su ogni sistema; "/run/..." su Windows non lo è (manca l'unità)
+    assert server._percorso(tmp_path) == tmp_path
+
+
+def test_senza_ca_si_usano_le_ca_di_sistema() -> None:
+    assert server._verifica_tls() is True
+
+
+@pytest.mark.asyncio
+async def test_ca_mancante_messaggio_chiaro(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(server.settings, "bussola_api_ca_file", tmp_path / "manca.crt")
+    async with Client(server.mcp) as client:
+        risultato = await client.call_tool("cerca_documenti", {"query": "VPN"})
+    assert risultato.is_error
+    assert "caddy_root.crt" in risultato.content[0].text
