@@ -1,12 +1,14 @@
 # docker-compose.staging.yml
 # Profilo STAGING locale (Fase 6.2-6.4). Si usa sempre sopra il file base:
 #   bash scripts/staging.sh up -d --build
-#   (= docker compose -f docker-compose.yml -f docker-compose.staging.yml up -d --build)
+#   (= docker compose -f docker-compose.yml -f docker-compose.staging.yml up -d --build,
+#   dopo aver fermato Langflow se era acceso)
 # Rispetto allo sviluppo:
 # - un solo punto d'ingresso: Caddy in HTTPS su https://localhost:8443 (rag-api su /, mcp-server
 #   su /mcp); nessun'altra porta sull'host (Postgres 5433, Ollama 11434, API 8080, MCP 8000);
 # - segreti come Docker secrets in /run/secrets (file 0400 dell'utente del servizio) e non come
-#   variabili d'ambiente: non compaiono in "docker inspect" né nell'ambiente dei processi;
+#   variabili d'ambiente: non compaiono in "docker inspect" né nell'ambiente dei processi.
+#   Eccezioni, ancora variabili: ANTHROPIC_API_KEY (rag-api) e LANGFLOW_DB_PASSWORD (postgres);
 # - identità solo da token (AUTH_MODE=jwt), /docs e OpenAPI spente, log JSON di API e job;
 # - Langflow escluso (profilo "lab").
 # Stesso progetto e stessi volumi dello sviluppo: lo staging SOSTITUISCE lo stack di sviluppo.

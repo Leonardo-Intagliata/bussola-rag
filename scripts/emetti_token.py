@@ -162,7 +162,9 @@ def cmd_token(settings: Settings, args: argparse.Namespace) -> None:
         _write(_resolve(Path(args.out)), token.encode("ascii"), private=True)
         log.info("Token scritto in %s, valido fino al %s", args.out, _expiry(args.durata_min))
     else:
-        sys.stdout.write(token + "\n")  # stdout: si può usare in una variabile della shell
+        # stdout: si può usare in una variabile della shell. In byte, perché su Windows il testo
+        # finirebbe con "\r\n" e Git Bash lascerebbe il "\r" nella variabile (400 dall'API)
+        sys.stdout.buffer.write(token.encode("ascii") + b"\n")
 
 
 def main() -> None:

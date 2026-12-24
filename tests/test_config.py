@@ -2,11 +2,20 @@
 """Test della configurazione: segreti obbligatori, soglia "vuota = spenta", retention coerente,
 modalità dell'identità (fase 6.1), segreti da file e profilo staging (fasi 6.3 e 6.4)."""
 
+import os
 from pathlib import Path
 
 import pytest
 
 from bussola.config import Settings
+
+
+@pytest.fixture(autouse=True)
+def senza_variabili_della_macchina(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Il README fa eseguire "set -a; source .env": le variabili esportate non devono contare."""
+    for name in list(os.environ):
+        if name.lower() in Settings.model_fields:
+            monkeypatch.delenv(name)
 
 
 def settings(**values: object) -> Settings:
@@ -144,6 +153,31 @@ def test_password_doppia_rifiutata() -> None:
             database_url="postgresql+psycopg://bussola_api:vecchia@postgres:5432/bussola",
             database_password="nuova",
         )
+
+
+def test_password_del_database_nascosta_nel_repr(tmp_path: Path) -> None:
+    s = settings(
+        database_url="postgresql+psycopg://bussola_api@postgres:5432/bussola",
+        database_password_file=_file(tmp_path, "api_db_password", "PasswordDiProva"),
+    )
+    assert "PasswordDiProva" in s.database_url
+    assert "PasswordDiProva" not in repr(s)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"rag_api_key": API_KEY, "environment": "staging"},
+        {"environment": "staging", "rag_api_key": API_KEY},
+        {"database_url": "postgresql://postgres:5432/bussola", "database_password": API_KEY},
+    ],
+)
+def test_errori_di_configurazione_senza_segreti(values: dict[str, object]) -> None:
+    """Pydantic aggiunge all'errore i valori ricevuti (input_value): finirebbero nei log."""
+    with pytest.raises(ValueError) as errore:
+        settings(**values)
+    testo = str(errore.value)
+    assert API_KEY[:6] not in testo and API_KEY[-6:] not in testo
 
 
 def test_senza_password_separata_url_invariato() -> None:
