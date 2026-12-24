@@ -315,11 +315,15 @@ def test_chiave_api_da_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert "chiave-dal-file" not in repr(impostazioni)
 
 
-def test_chiave_api_e_file_insieme_rifiutati(tmp_path: Path) -> None:
+def test_chiave_api_e_file_insieme_rifiutati(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AUTH_MODE")  # così la chiave è il primo valore che Pydantic mostrerebbe
     segreto = tmp_path / "rag_api_key"
     segreto.write_text("chiave-dal-file", encoding="utf-8")
-    with pytest.raises(ValidationError, match="insieme"):
-        server.Settings(_env_file=None, rag_api_key="x", rag_api_key_file=segreto)
+    with pytest.raises(ValidationError, match="insieme") as errore:
+        server.Settings(_env_file=None, rag_api_key="valore-segreto", rag_api_key_file=segreto)
+    assert "valore" not in str(errore.value)  # l'errore finisce nei log: mai il segreto
 
 
 @pytest.mark.parametrize("contenuto", [None, b"", b"   \n"])

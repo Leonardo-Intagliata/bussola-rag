@@ -43,7 +43,10 @@ def _percorso(path: Path) -> Path:
 class Settings(BaseSettings):
     # Sull'host legge il .env della radice del repository (../.env).
     # In Docker le variabili arrivano dal compose e i file non esistono: va bene così.
-    model_config = SettingsConfigDict(env_file=("../.env", ".env"), extra="ignore")
+    # hide_input_in_errors: gli errori di validazione non devono riportare RAG_API_KEY nei log.
+    model_config = SettingsConfigDict(
+        env_file=("../.env", ".env"), extra="ignore", hide_input_in_errors=True
+    )
 
     bussola_api_url: str = "http://localhost:8080"
     # Staging sull'host (stdio): https://localhost:8443 e la CA locale di Caddy in questo file.

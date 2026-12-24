@@ -6,6 +6,7 @@ token firmato con la chiave privata dell'host (fase 6.1). I test "jwt" girano so
 """
 
 import re
+import ssl
 import time
 import uuid
 from collections.abc import Iterator
@@ -21,7 +22,13 @@ from bussola.rag import DEFAULT_OFFICE, NOT_FOUND_SENTENCE, OFFICES
 # BUSSOLA_API_URL del .env: http://localhost:8080 in sviluppo, https://localhost:8443 in staging
 # (Caddy, con la sua CA locale in BUSSOLA_API_CA_FILE)
 API_URL = get_settings().bussola_api_url
-VERIFY = get_settings().api_tls_verify()
+
+
+def verify() -> ssl.SSLContext | bool:
+    """La CA si legge quando serve, non all'import: pytest importa questo file anche per gli unit
+    test, che devono funzionare pure se la CA non è ancora stata copiata dal container."""
+    return get_settings().api_tls_verify()
+
 
 pytestmark = pytest.mark.integration
 
@@ -90,11 +97,11 @@ def is_allowed(source: str, departments: tuple[str, ...], clearance: str) -> boo
 @pytest.fixture(scope="module")
 def client() -> Iterator[httpx.Client]:
     try:
-        httpx.get(f"{API_URL}/health", timeout=3, verify=VERIFY).raise_for_status()
+        httpx.get(f"{API_URL}/health", timeout=3, verify=verify()).raise_for_status()
     except httpx.HTTPError:
         pytest.skip(f"rag-api non raggiungibile su {API_URL} (docker compose up -d rag-api)")
     headers = {"X-API-Key": get_settings().api_key()}
-    with httpx.Client(base_url=API_URL, headers=headers, timeout=180, verify=VERIFY) as c:
+    with httpx.Client(base_url=API_URL, headers=headers, timeout=180, verify=verify()) as c:
         yield c
 
 
@@ -266,7 +273,7 @@ def test_ogni_risposta_ha_x_request_id(client: httpx.Client) -> None:
 
 
 def test_metrics_richiede_la_chiave_e_conta_le_ricerche(client: httpx.Client) -> None:
-    assert httpx.get(f"{API_URL}/metrics", timeout=5, verify=VERIFY).status_code == 401
+    assert httpx.get(f"{API_URL}/metrics", timeout=5, verify=verify()).status_code == 401
     search(client, "Come configuro la VPN?", ("it",), "pubblico")
     response = client.get("/metrics", headers=user_headers(("it",), "pubblico"))
     assert response.status_code == 200

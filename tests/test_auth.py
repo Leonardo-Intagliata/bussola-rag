@@ -208,6 +208,16 @@ def test_durata_oltre_il_massimo(key: rsa.RSAPrivateKey, verifier: TokenVerifier
         verifier.verify(_sign(key, _claims(iat=now, exp=now + MAX_TTL_S + 1)))
 
 
+@pytest.mark.parametrize("claim", ["exp", "iat"])
+def test_scadenza_come_stringa_rifiutata(
+    key: rsa.RSAPrivateKey, verifier: TokenVerifier, claim: str
+) -> None:
+    """PyJWT accetta "1700000000" come numero: deve uscire un AuthError (401), non un 500."""
+    claims = _claims()
+    with pytest.raises(AuthError):
+        verifier.verify(_sign(key, {**claims, claim: str(claims[claim])}))
+
+
 @pytest.mark.parametrize("token", ["", "abc", "a.b", "a.b.c.d", "a.b.c d", "x" * 9000])
 def test_formato_non_valido(verifier: TokenVerifier, token: str) -> None:
     with pytest.raises(AuthError):

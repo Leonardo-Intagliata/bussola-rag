@@ -190,10 +190,12 @@ class TokenVerifier:
                 leeway=LEEWAY_S,
                 options={"require": REQUIRED_CLAIMS, "strict_aud": True},
             )
-        except jwt.InvalidTokenError as exc:
+            ttl_s = claims["exp"] - claims["iat"]
+        except (jwt.InvalidTokenError, TypeError) as exc:
+            # TypeError: claim firmati ma del tipo sbagliato (es. "exp" o "iat" come stringa)
             raise AuthError(type(exc).__name__) from None
         # Durata massima: un token firmato ma valido per mesi è un rischio anche se autentico
-        if claims["exp"] - claims["iat"] > self.max_ttl_s:
+        if ttl_s > self.max_ttl_s:
             raise AuthError("durata del token oltre il massimo")
         try:
             return Identity(

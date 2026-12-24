@@ -173,10 +173,10 @@ curl -s -X POST http://localhost:8080/ask \
 Test:
 
 ```bash
-uv run pytest -q -m "not integration"              # unit test, senza Docker: 160 passed, 1 skipped (agente)
-uv run pytest -q -m integration                    # contro lo stack in Docker (rag-api e postgres attivi): 61 passed
+uv run pytest -q -m "not integration"              # unit test, senza Docker: 243 passed, 1 skipped (agente)
+uv run pytest -q -m integration                    # contro lo stack in Docker (rag-api e postgres attivi): 61 passed, 11 skipped (solo jwt o staging)
 uv run --extra agent pytest -q tests/test_agent.py # test dell'agente (4 passed)
-cd mcp_server && uv run pytest -q && cd ..         # test del server MCP (15 passed)
+cd mcp_server && uv run pytest -q && cd ..         # test del server MCP (36 passed)
 ```
 
 Gli stessi unit test, `ruff` e la build delle immagini girano nella CI di GitHub Actions a ogni push e pull request.
@@ -312,14 +312,15 @@ curl -s -X POST http://localhost:8080/search \
 bash scripts/staging.sh up -d --build
 bash scripts/staging.sh cp caddy:/data/caddy/pki/authorities/local/root.crt secrets/caddy_root.crt
 curl -s --cacert secrets/caddy_root.crt https://localhost:8443/health
-uv run pytest -q -m integration          # stessi test, via HTTPS, più quelli dello staging
+uv run pytest -q -m integration          # via HTTPS, più i test dello staging; saltati i 17 sui ruoli del database (Postgres senza porta)
 # ritorno allo sviluppo: nel .env commenta BUSSOLA_API_URL e BUSSOLA_API_CA_FILE, poi
 docker compose up -d --remove-orphans postgres ollama rag-api mcp-server
 ```
 
 - **Un solo punto d'ingresso:** Caddy (`infra/caddy/Caddyfile`) pubblica solo `127.0.0.1:8443` in HTTPS con la sua CA interna (`tls internal`): `/` va a `rag-api`, `/mcp` a `mcp-server`. API, MCP, Postgres e Ollama non hanno porte sull'host. La CA non viene installata in Windows: la usano solo i client che la indicano (`curl --cacert`, `BUSSOLA_API_CA_FILE` per valutazione, test e Claude Desktop), e la verifica del certificato non si spegne mai. Il log di accesso di Caddy è disattivato (le richieste le registra già `rag-api`) e dai suoi log di errore viene tolto l'header `X-API-Key`, che altrimenti comparirebbe in chiaro a ogni 502.
-- **Segreti come Docker secrets:** chiave dell'API, segreto dell'audit e password dei ruoli arrivano in `/run/secrets/` come file `0400` dell'utente del servizio, non come variabili d'ambiente (non compaiono in `docker inspect`). Il codice li legge con la convenzione `<VARIABILE>_FILE` dell'immagine di Postgres; la password del database non è più dentro `DATABASE_URL`. I valori arrivano dal `.env` (sorgente `environment` dei secrets di Compose): in produzione starebbero in Key Vault o Secrets Manager.
-- **Profilo:** `ENVIRONMENT=staging` spegne `/docs`, `/redoc` e `/openapi.json` e rifiuta l'avvio se `AUTH_MODE` non è `jwt`; log JSON anche per `ingest` e `audit-job`; Langflow escluso.
+- **Segreti come Docker secrets:** chiave dell'API, segreto dell'audit e password dei ruoli arrivano in `/run/secrets/` come file `0400` dell'utente del servizio, non come variabili d'ambiente (non compaiono in `docker inspect`). Il codice li legge con la convenzione `<VARIABILE>_FILE` dell'immagine di Postgres; la password del database non è più dentro `DATABASE_URL`. I valori arrivano dal `.env` (sorgente `environment` dei secrets di Compose): in produzione starebbero in Key Vault o Secrets Manager. Restano variabili d'ambiente `ANTHROPIC_API_KEY` in `rag-api` (vuota con l'LLM locale) e `LANGFLOW_DB_PASSWORD` in `postgres` (serve solo a creare l'utente di Langflow su un volume nuovo).
+- **Profilo:** `ENVIRONMENT=staging` spegne `/docs`, `/redoc` e `/openapi.json` e rifiuta l'avvio se `AUTH_MODE` non è `jwt`; log JSON anche per `ingest` e `audit-job`; Langflow escluso: se era acceso nello sviluppo, `staging.sh up` lo ferma (altrimenti resterebbe pubblicato sulla 7860).
+- **Volume nuovo:** `rag-api` parte solo se l'indice esiste, quindi prima del primo `up` completo servono i modelli e l'ingestione: `bash scripts/staging.sh up -d postgres ollama`, `bash scripts/staging.sh exec ollama ollama pull bge-m3` (e il modello LLM, se locale), `bash scripts/staging.sh run --rm ingest`.
 
 ---
 

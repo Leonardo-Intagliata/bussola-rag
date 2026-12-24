@@ -71,9 +71,14 @@ def _strong_secret(secret: SecretStr | None, name: str) -> str:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # hide_input_in_errors: senza, un errore di validazione riporta i valori ricevuti
+    # (input_value), segreti compresi, e finisce nei log del container
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
-    database_url: str = "postgresql+psycopg://bussola:bussola@localhost:5433/bussola"
+    # repr=False: l'URL contiene la password del database
+    database_url: str = Field(
+        default="postgresql+psycopg://bussola:bussola@localhost:5433/bussola", repr=False
+    )
     vector_table: str = "rag_chunks"
 
     embedding_provider: str = "ollama"
