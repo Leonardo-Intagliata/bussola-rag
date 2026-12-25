@@ -111,6 +111,18 @@ def test_operazione_vietata(role: str, sql: str) -> None:
         conn.rollback()
 
 
+def test_estensione_vector_aggiornata_alla_versione_dell_immagine() -> None:
+    """Dopo un aggiornamento dell'immagine serve ALTER EXTENSION: qui si scopre se è mancato."""
+    with connect("bussola_api") as conn:
+        riga = conn.execute(
+            "SELECT installed_version, default_version FROM pg_available_extensions "
+            "WHERE name = 'vector'"
+        ).fetchone()
+    assert riga is not None
+    installata, disponibile = riga
+    assert installata == disponibile, "manca la migrazione: vedi infra/postgres/migrations/"
+
+
 def test_langflow_non_puo_collegarsi_al_database_di_bussola() -> None:
     """Langflow (il servizio più esposto) ha il suo database: in quello di Bussola non entra."""
     with pytest.raises(psycopg.OperationalError, match="permission denied for database"):

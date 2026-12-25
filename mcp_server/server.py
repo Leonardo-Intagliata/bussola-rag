@@ -118,7 +118,7 @@ log = logging.getLogger("bussola.mcp")
 
 mcp = MCPServer(
     "bussola",
-    version="0.5.0",  # allineata a mcp_server/pyproject.toml e al tag Git
+    version="0.6.0",  # allineata a mcp_server/pyproject.toml e al tag Git
     instructions=(
         "Bussola è l'assistente documentale di Meridiana Componenti. Usa 'cerca_documenti' per "
         "trovare passaggi precisi e 'chiedi_a_bussola' per una risposta già sintetizzata. "

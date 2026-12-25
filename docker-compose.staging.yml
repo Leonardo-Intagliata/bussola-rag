@@ -2,15 +2,16 @@
 # Profilo STAGING locale (Fase 6.2-6.4). Si usa sempre sopra il file base:
 #   bash scripts/staging.sh up -d --build
 #   (= docker compose -f docker-compose.yml -f docker-compose.staging.yml up -d --build,
-#   dopo aver fermato Langflow se era acceso)
+#   dopo aver fermato langflow e mcp-server se erano accesi)
 # Rispetto allo sviluppo:
-# - un solo punto d'ingresso: Caddy in HTTPS su https://localhost:8443 (rag-api su /, mcp-server
-#   su /mcp); nessun'altra porta sull'host (Postgres 5433, Ollama 11434, API 8080, MCP 8000);
+# - un solo punto d'ingresso: Caddy in HTTPS su https://localhost:8443, che porta a rag-api;
+#   nessun'altra porta sull'host (Postgres 5433, Ollama 11434, API 8080, MCP 8000);
 # - segreti come Docker secrets in /run/secrets (file 0400 dell'utente del servizio) e non come
 #   variabili d'ambiente: non compaiono in "docker inspect" né nell'ambiente dei processi.
 #   Eccezioni, ancora variabili: ANTHROPIC_API_KEY (rag-api) e LANGFLOW_DB_PASSWORD (postgres);
 # - identità solo da token (AUTH_MODE=jwt), /docs e OpenAPI spente, log JSON di API e job;
-# - Langflow escluso (profilo "lab").
+# - langflow e mcp-server esclusi (profilo "lab"). Claude Desktop non ne risente: avvia il suo
+#   server MCP su stdio, che chiama l'API in HTTPS con il token dell'utente.
 # Stesso progetto e stessi volumi dello sviluppo: lo staging SOSTITUISCE lo stack di sviluppo.
 # Richiede Docker Compose con !reset (2.24 o successiva).
 
@@ -57,15 +58,9 @@ services:
     ports: !reset []
 
   mcp-server:
-    environment:
-      AUTH_MODE: jwt
-      RAG_API_KEY: !reset null
-      RAG_API_KEY_FILE: /run/secrets/rag_api_key
-      # dietro Caddy le pagine che chiamano il server arrivano da https://localhost:8443
-      MCP_ALLOWED_ORIGINS: https://localhost:*,https://127.0.0.1:*
-    secrets:
-      - { source: rag_api_key, uid: "10001", gid: "10001", mode: 0400 }
-    ports: !reset []
+    # Fuori dallo staging: il server HTTP non autentica chi lo chiama e risponde con l'identità
+    # del proprio token. Per esporlo servirebbe l'autorizzazione OAuth prevista da MCP.
+    profiles: ["lab"]
 
   caddy:
     # Unico servizio pubblicato. Versione fissata come le altre immagini.
@@ -80,8 +75,6 @@ services:
       - caddy_config:/config
     depends_on:
       rag-api:
-        condition: service_healthy
-      mcp-server:
         condition: service_healthy
 
   langflow:

@@ -23,7 +23,7 @@ Bussola è un assistente che risponde in linguaggio naturale alle domande dei di
 | **3 — Langflow** | Prototipo visuale e confronto dei parametri | ✅ Completata |
 | **4 — MCP** | Server MCP + uso da Claude e da un agente LangChain | ✅ Completata |
 | **5 — Qualità** | Valutazione (golden set), osservabilità, hardening | ✅ Completata |
-| **6 — Cloud** | Deploy di staging su Azure **oppure** AWS | ⏳ Prossima |
+| **6 — Staging locale** | HTTPS, identità da token, segreti, backup con ripristino provato, runbook | ✅ Completata |
 
 **Risultato della Fase 0:** ambiente di sviluppo riproducibile con PostgreSQL 17 + pgvector e Ollama (`bge-m3`, 1024 dimensioni) in Docker Compose, con healthcheck, porte esposte solo su localhost, segreti fuori dal repository e dipendenze Python bloccate con `uv.lock`.
 
@@ -36,6 +36,8 @@ Bussola è un assistente che risponde in linguaggio naturale alle domande dei di
 **Risultato della Fase 4:** Bussola è un **server MCP** in sola lettura (MCP Python SDK 2.x, Streamable HTTP *stateless*) con due tool (`cerca_documenti`, `chiedi_a_bussola`), una resource (`bussola://documenti`) e un prompt (`riassunto_procedura`). Il server è un adattatore sottile sopra l'API: retrieval, permessi e audit restano in un solo posto. Verificato in MCP Inspector sia con la revisione del protocollo **2026-07-28** (nessun handshake né sessione: header `MCP-Protocol-Version` su ogni richiesta) sia con quella precedente, e usato da **Claude Desktop** (stdio) e da un **agente LangChain** (`src/bussola/agent.py`) che diventa a sua volta client MCP e compone risposte da più ricerche. Durante la fase ho reso le risposte più affidabili: vengono mostrate solo le fonti effettivamente citate; l'ufficio a cui rivolgersi quando manca la risposta è scelto da una chiamata separata che vede solo la domanda (prima il modello da 4B si lasciava influenzare dal reparto dei documenti); una **soglia di distanza calibrata sui dati** (0,55: sul golden set le fonti giuste stanno sotto 0,50, le domande senza risposta sopra 0,60; ricalibrata a 0,56 nella Fase 5) evita che le domande fuori perimetro arrivino all'LLM con documenti non pertinenti. Una revisione di sicurezza ha corretto quattro problemi: un file spostato da `interno/` a `riservato/` restava visibile con i vecchi permessi (ora l'ingestione toglie dall'indice i file spostati o cancellati), l'API partiva con una chiave di default, il filtro anti-injection non copriva le varianti del tag `<documento>` e i container ricevevano tutto il `.env` (ora solo le variabili che servono). Ogni correzione ha un test che dimostra il problema.
 
 **Risultato della Fase 5:** Bussola è misurata, protetta e osservabile. Un **golden set di 40 domande** (dirette, con codici, revisioni, multi-documento, permessi, prompt injection, senza risposta e fuori tema) alimenta `eval/run_eval.py`, che scrive [`eval/report.md`](eval/report.md): **0 violazioni dei permessi**, fonte giusta tra i primi 6 risultati in 30 domande su 30 (MRR 0,96), 35 risposte su 40 corrette in tutti i controlli; le 5 incomplete sono dettagli omessi dal modello locale da 4B, non informazioni inventate. La valutazione ha fatto emergere due problemi reali: una domanda faceva uscire una password da un documento "avvelenato" (ora le righe sospette vengono rimosse in ingestione e il prompt vieta di riportare credenziali) e Ollama veniva terminato per memoria esaurita a metà valutazione (la cache dei prompt di llama.cpp riservava 8 GiB in una VM da 7,6 GB: disattivata, la memoria resta stabile a 4,75 GiB). La soglia di distanza è stata ricalibrata sui dati (0,56). L'audit pseudonimizza gli utenti con **HMAC** e una chiave segreta, svuota il testo delle domande dopo 30 giorni, cancella le righe dopo 180 e raccoglie il feedback 👍/👎 solo sulle proprie risposte. Ogni servizio usa un **ruolo PostgreSQL con il minimo privilegio**, verificato da 17 test (compreso il fatto che Langflow non può più collegarsi al database di Bussola). L'API ha limiti per utente (429), sulle risposte in parallelo (503) e sulla dimensione delle richieste (413), log JSON con request id, `/metrics` e query SQL di monitoraggio. Il repository è su GitHub con CI (lint, test, build delle immagini) e Dependabot; le immagini Docker hanno versioni fissate e `langchain-community` è stato sostituito da loader propri (9 pacchetti in meno). La ricerca ibrida per i codici, facoltativa, non è stata fatta perché il report non mostra il problema: le 6 domande con codici trovano la fonte al primo posto.
+
+**Risultato della Fase 6:** uno **staging locale** con gli stessi controlli di un ambiente cloud, a costo zero (il deploy su Azure o AWS è stato progettato ma non eseguito, per i costi). L'identità arriva solo da un **token JWT RS256**: reparti e livello sono claim firmati e gli header dichiarati dal client vengono ignorati. L'unico ingresso è **HTTPS** tramite Caddy; API, database e modelli non hanno porte sull'host. Chiavi e password sono **Docker secrets**, non variabili d'ambiente. Il database ha un **backup giornaliero** che viene ripristinato ogni volta in un database temporaneo per dimostrare che funziona, e un [runbook](docs/runbook.md) descrive guasti, rotazione delle chiavi, ripristino e teardown. Ollama e pgvector 1.0 sono stati aggiornati solo dopo averli misurati sul golden set. Una revisione separata del codice, condotta con un agente AI, ha trovato e fatto correggere sette difetti, tra cui segreti che potevano finire nei log in caso di configurazione sbagliata. In modalità token la valutazione conferma **0 violazioni dei permessi** e la fonte giusta tra i primi 6 risultati in 30 domande su 30.
 
 ---
 
@@ -58,7 +60,8 @@ flowchart LR
     LLM[(LLM<br/>Claude API / Ollama<br/>Foundry / Bedrock)]
     API --> LLM
     D --> I
-    U1[Intranet / app] --> API
+    U1[Intranet / app] -->|HTTPS + token, staging| CA[Caddy]
+    CA --> API
     U2[Claude Desktop] -->|MCP stdio| MCP
     AG[Agente LangChain<br/>agent.py] -->|MCP Streamable HTTP| MCP
     AG --> LLM
@@ -73,12 +76,13 @@ flowchart LR
 | `langflow` | 7860 | Prototipazione visuale dei flussi | Fase 3 ✅ |
 | `mcp-server` | 8000 | Espone Bussola come tool/resource/prompt MCP (Streamable HTTP, `/mcp`) | Fase 4 ✅ |
 | `audit-job` | — | Job: svuota le domande vecchie e cancella le righe scadute del registro di audit | Fase 5 ✅ |
+| `caddy` | 8443 | Solo staging: unico ingresso, in HTTPS, verso `rag-api` | Fase 6 ✅ |
 
 > **Porta 5433 per PostgreSQL.** Sull'host Postgres è esposto sulla 5433 per non entrare in conflitto con un PostgreSQL già installato localmente. Dentro la rete Compose i servizi lo raggiungono come `postgres:5432`. Tutte le porte sono pubblicate solo su `127.0.0.1`.
 
 ---
 
-## Avvio rapido (stato attuale: Fase 5)
+## Avvio rapido
 
 Prerequisiti: Docker Desktop (backend WSL2) o Docker Engine con Compose v2, Git, [uv](https://docs.astral.sh/uv/), Python 3.12. Su Windows i comandi vanno lanciati in **Git Bash**.
 
@@ -173,8 +177,8 @@ curl -s -X POST http://localhost:8080/ask \
 Test:
 
 ```bash
-uv run pytest -q -m "not integration"              # unit test, senza Docker: 243 passed, 1 skipped (agente)
-uv run pytest -q -m integration                    # contro lo stack in Docker (rag-api e postgres attivi): 61 passed, 11 skipped (solo jwt o staging)
+uv run pytest -q -m "not integration"              # unit test, senza Docker: 261 passed, 1 skipped (agente)
+uv run pytest -q -m integration                    # contro lo stack in Docker (rag-api e postgres attivi): 62 passed, 13 skipped (solo jwt o staging, agente)
 uv run --extra agent pytest -q tests/test_agent.py # test dell'agente (4 passed)
 cd mcp_server && uv run pytest -q && cd ..         # test del server MCP (36 passed)
 ```
@@ -244,7 +248,7 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST http://localhost:8080/feedback 
   -d '{"query_id": 1, "value": 1}'
 ```
 
-**Conservazione dell'audit** (job da pianificare in produzione; in sviluppo si lancia a mano):
+**Conservazione dell'audit** (inclusa nel backup giornaliero della Fase 6.5; si può anche lanciare a mano):
 
 ```bash
 docker compose --profile tools build audit-job   # solo la prima volta o dopo modifiche a src/
@@ -312,15 +316,25 @@ curl -s -X POST http://localhost:8080/search \
 bash scripts/staging.sh up -d --build
 bash scripts/staging.sh cp caddy:/data/caddy/pki/authorities/local/root.crt secrets/caddy_root.crt
 curl -s --cacert secrets/caddy_root.crt https://localhost:8443/health
-uv run pytest -q -m integration          # via HTTPS, più i test dello staging; saltati i 17 sui ruoli del database (Postgres senza porta)
+uv run pytest -q -m integration          # via HTTPS, più i test dello staging; saltati i 18 sul database (Postgres senza porta)
 # ritorno allo sviluppo: nel .env commenta BUSSOLA_API_URL e BUSSOLA_API_CA_FILE, poi
 docker compose up -d --remove-orphans postgres ollama rag-api mcp-server
 ```
 
-- **Un solo punto d'ingresso:** Caddy (`infra/caddy/Caddyfile`) pubblica solo `127.0.0.1:8443` in HTTPS con la sua CA interna (`tls internal`): `/` va a `rag-api`, `/mcp` a `mcp-server`. API, MCP, Postgres e Ollama non hanno porte sull'host. La CA non viene installata in Windows: la usano solo i client che la indicano (`curl --cacert`, `BUSSOLA_API_CA_FILE` per valutazione, test e Claude Desktop), e la verifica del certificato non si spegne mai. Il log di accesso di Caddy è disattivato (le richieste le registra già `rag-api`) e dai suoi log di errore viene tolto l'header `X-API-Key`, che altrimenti comparirebbe in chiaro a ogni 502.
+- **Un solo punto d'ingresso:** Caddy (`infra/caddy/Caddyfile`) pubblica solo `127.0.0.1:8443` in HTTPS con la sua CA interna (`tls internal`) e porta a `rag-api`. API, Postgres e Ollama non hanno porte sull'host. La CA non viene installata in Windows: la usano solo i client che la indicano (`curl --cacert`, `BUSSOLA_API_CA_FILE` per valutazione, test e Claude Desktop), e la verifica del certificato non si spegne mai. Il log di accesso di Caddy è disattivato (le richieste le registra già `rag-api`) e dai suoi log di errore viene tolto l'header `X-API-Key`, che altrimenti comparirebbe in chiaro a ogni 502.
 - **Segreti come Docker secrets:** chiave dell'API, segreto dell'audit e password dei ruoli arrivano in `/run/secrets/` come file `0400` dell'utente del servizio, non come variabili d'ambiente (non compaiono in `docker inspect`). Il codice li legge con la convenzione `<VARIABILE>_FILE` dell'immagine di Postgres; la password del database non è più dentro `DATABASE_URL`. I valori arrivano dal `.env` (sorgente `environment` dei secrets di Compose): in produzione starebbero in Key Vault o Secrets Manager. Restano variabili d'ambiente `ANTHROPIC_API_KEY` in `rag-api` (vuota con l'LLM locale) e `LANGFLOW_DB_PASSWORD` in `postgres` (serve solo a creare l'utente di Langflow su un volume nuovo).
-- **Profilo:** `ENVIRONMENT=staging` spegne `/docs`, `/redoc` e `/openapi.json` e rifiuta l'avvio se `AUTH_MODE` non è `jwt`; log JSON anche per `ingest` e `audit-job`; Langflow escluso: se era acceso nello sviluppo, `staging.sh up` lo ferma (altrimenti resterebbe pubblicato sulla 7860).
+- **Profilo:** `ENVIRONMENT=staging` spegne `/docs`, `/redoc` e `/openapi.json` e rifiuta l'avvio se `AUTH_MODE` non è `jwt`; log JSON anche per `ingest` e `audit-job`; `langflow` e `mcp-server` esclusi: se erano accesi nello sviluppo, `staging.sh up` li ferma (altrimenti resterebbero pubblicati sulle porte 7860 e 8000).
+- **Server MCP HTTP fuori dallo staging:** non autentica chi lo chiama e risponde con l'identità del proprio token, quindi chiunque raggiungesse la porta avrebbe i suoi permessi. Claude Desktop non ne risente, perché avvia il server su stdio e chiama l'API in HTTPS con il token; l'agente LangChain, che usa il server HTTP, funziona solo in sviluppo. Per esporlo servirebbe l'autorizzazione OAuth prevista dalla specifica MCP.
 - **Volume nuovo:** `rag-api` parte solo se l'indice esiste, quindi prima del primo `up` completo servono i modelli e l'ingestione: `bash scripts/staging.sh up -d postgres ollama`, `bash scripts/staging.sh exec ollama ollama pull bge-m3` (e il modello LLM, se locale), `bash scripts/staging.sh run --rm ingest`.
+
+### Backup e ripristino (Fase 6.5)
+
+```bash
+uv run python scripts/backup.py giornaliero                                   # conservazione dell'audit, backup e prova
+powershell.exe -ExecutionPolicy Bypass -File scripts/pianifica_backup.ps1     # ogni giorno alle 21:00 (Windows)
+```
+
+Il backup (`pg_dump`, cartella `~/bussola-backup`, ultimi 14) viene subito ripristinato in un database temporaneo: righe confrontate, una ricerca vettoriale di prova, poi il database temporaneo viene cancellato. Un file incompleto o modificato viene scoperto, e un indice vuoto non prende il posto dei backup buoni. Ripristino vero, guasti e rotazione delle chiavi: [`docs/runbook.md`](docs/runbook.md).
 
 ---
 
@@ -364,9 +378,11 @@ docker compose up -d --remove-orphans postgres ollama rag-api mcp-server
 - **Identità dagli header in sviluppo:** con `AUTH_MODE=headers` chiunque abbia l'API key può dichiarare utente, reparto e livello; fuori dallo sviluppo va usato `AUTH_MODE=jwt`. I token sono emessi da uno script locale, non da un identity provider: non c'è revoca prima della scadenza (si limita la durata, e in emergenza si rigenerano le chiavi).
 - **Latenza su CPU:** p50 18 s e p95 41 s con il modello locale; non è confrontabile con l'obiettivo di produzione (p95 < 6 s), che richiede un LLM in cloud o una GPU.
 - **Modello da 4B:** in 5 domande su 40 la risposta è corretta ma omette un dettaglio. Il report si rigenera con un modello diverso cambiando solo il `.env`.
-- **Job di conservazione non pianificato** e limiti delle richieste validi per un solo processo (vedi sopra).
+- **Limiti delle richieste validi per un solo processo** (vedi sopra).
+- **Backup sul PC:** in chiaro e, senza `BACKUP_COPIA_DIR`, sullo stesso disco del database. Se all'ora prevista Docker è spento, quel giorno il backup non viene fatto (resta l'errore nel log).
+- **Server MCP HTTP senza autenticazione:** solo per lo sviluppo, pubblicato su `127.0.0.1`.
 - **`/docs` (Swagger) è aperta in sviluppo;** nel profilo staging è spenta insieme a `/redoc` e `/openapi.json`.
-- **Log del server MCP in testo** anche in staging (API, `ingest` e `audit-job` sono JSON).
+- **Log del server MCP in testo** (API, `ingest` e `audit-job` sono JSON in staging).
 
 
 ---
@@ -411,8 +427,11 @@ bussola-rag/
 ├── scripts/
 │   ├── emetti_token.py           # chiavi RSA e token JWT (solo sull'host)
 │   ├── staging.sh                # docker compose con il profilo staging
+│   ├── backup.py                 # backup del database e prova di ripristino
+│   ├── pianifica_backup.ps1      # backup giornaliero con l'Utilità di pianificazione di Windows
 │   ├── calibra_soglia.py         # misura le distanze sul golden set e suggerisce la soglia
 │   └── registra_claude_desktop.py
+├── docs/runbook.md               # guasti, rotazione delle chiavi, ripristino, teardown
 ├── flows/                        # flussi Langflow esportati in JSON
 ├── eval/
 │   ├── golden_set.yaml           # 40 domande di valutazione (anche senza risposta)
@@ -421,13 +440,11 @@ bussola-rag/
 └── tests/
 ```
 
-La documentazione tecnica di dettaglio (setup, database, container, LangChain, Langflow, MCP, deploy cloud) verrà aggiunta nella cartella `docs/`.
-
 ---
 
 ## Stack
 
-Python 3.12 · uv · LangChain 1.x · langchain-postgres (`PGVectorStore`) · PostgreSQL 17 + pgvector · Ollama · FastAPI · MCP Python SDK 2.x (spec MCP 2026-07-28) · Langflow 1.13 · Docker Compose · GitHub Actions · Dependabot · Azure / AWS
+Python 3.12 · uv · LangChain 1.x · langchain-postgres (`PGVectorStore`) · PostgreSQL 17 + pgvector · Ollama · FastAPI · MCP Python SDK 2.x (spec MCP 2026-07-28) · Langflow 1.13 · Docker Compose · Caddy · GitHub Actions · Dependabot
 
 ## Licenza e note
 

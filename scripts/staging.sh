@@ -11,9 +11,9 @@ cd "$(dirname "$0")/.."
 # Git Bash: niente conversione automatica di percorsi come "/run/..." o "caddy:/data/..."
 export MSYS_NO_PATHCONV=1
 compose=(docker compose -f docker-compose.yml -f docker-compose.staging.yml)
-# Langflow è escluso dallo staging (profilo "lab"), ma "up" non ferma quello già avviato con lo
-# stack di sviluppo: resterebbe pubblicato sulla porta 7860. I suoi dati restano nel volume.
+# langflow e mcp-server sono esclusi dallo staging (profilo "lab"), ma "up" non ferma quelli già
+# avviati con lo stack di sviluppo: resterebbero pubblicati sulle porte 7860 e 8000.
 if [ "${1:-}" = "up" ]; then
-    "${compose[@]}" stop langflow
+    "${compose[@]}" stop langflow mcp-server
 fi
 exec "${compose[@]}" "$@"
