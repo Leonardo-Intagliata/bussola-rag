@@ -378,6 +378,13 @@ def test_staging_api_non_raggiungibile_in_http() -> None:
 
 
 @solo_staging
+def test_staging_server_mcp_non_esposto() -> None:
+    """Il server MCP HTTP non chiede credenziali: Caddy non deve portarci nessuno."""
+    response = httpx.post(f"{API_URL}/mcp", json={}, timeout=5, verify=verify())
+    assert response.status_code == 404
+
+
+@solo_staging
 @pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
 def test_staging_documentazione_spenta(client: httpx.Client, path: str) -> None:
     assert client.get(path).status_code == 404
