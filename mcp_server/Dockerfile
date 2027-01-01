@@ -1,6 +1,6 @@
 # mcp_server/Dockerfile
 # Versioni fissate, le stesse del Dockerfile di rag-api (aggiornamenti via Dependabot)
-FROM ghcr.io/astral-sh/uv:0.13.14 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 FROM python:3.12.16-slim
 
 # uv dall'immagine ufficiale, dallo stadio "uv" qui sopra
