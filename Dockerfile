@@ -1,7 +1,7 @@
 # Dockerfile — immagine di rag-api (Fase 2) e del job ingest (Fase 1)
 # Versioni fissate (Fase 5.8): le stesse provate dal report di valutazione di riferimento.
 # Gli aggiornamenti li propone Dependabot con una pull request (.github/dependabot.yml).
-FROM ghcr.io/astral-sh/uv:0.13.14 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 FROM python:3.12.16-slim
 
 # uv dall'immagine ufficiale, dallo stadio "uv" qui sopra (così Dependabot vede la versione)
